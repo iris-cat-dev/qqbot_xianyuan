@@ -5,6 +5,7 @@ const {
   addItem, removeItem, findItem, parseItemCount, requirePlayer, spend, playerRank
 } = require('./rules');
 const { matchInventory } = require('./input');
+const { getMerchantOffers } = require('./merchant-stock');
 
 const SLOT_NAMES = { weapon: '法器', armor: '防具', technique: '主功法', skill: '神通' };
 const SLOT_ALIASES = {
@@ -12,7 +13,10 @@ const SLOT_ALIASES = {
   功法: 'technique', 主功法: 'technique', 神通: 'skill'
 };
 const PILL_EFFECTS = new Set(['hp', 'all', 'level_up_rate', 'level_up_big', 'atk_buff', 'level_up']);
-const MARKET_HELP = '坊市上架 物品名/ID 整批总价 [数量]（默认1件，最低10000灵石，每人最多10单）；坊市查询；坊市购买 编号；坊市下架 编号。买家买下整批，卖家收款扣10%税。';
+const MARKET_HELP = '坊市上架 物品名/ID 整批总价 [数量]（默认1件，最低10000灵石，每人最多10单）；坊市查询 [全部] [页码]；坊市购买 编号；坊市下架 编号。整批购买；道友寄售扣10%税，仙商货款直接支付商家，货物售完不补。仙商法器、防具须达到对应境界才能购买。';
+const MARKET_PAGE_SIZE = 6;
+// 普通丹方的完整主药、性平药引与辅药，不按药材境界隐藏。
+const BASIC_RECIPE_HERBS = new Set(['3900', '3901', '3001', '3002', '3037', '3038', '3073', '3074']);
 
 
 function checkStock(player, item, count) {
@@ -66,7 +70,36 @@ function pillInfo(item, player) {
   }
 }
 
-function skillInfo(item) {
+function pillSummary(item, player) {
+  switch (item.buff_type) {
+    case 'level_up': return '渡厄突破时消耗1颗，失败保护修为';
+    case 'level_up_rate': return `下次突破阈值+${item.buff}个百分点/颗`;
+    case 'level_up_big': return `下次突破阈值+${item.buff}个百分点；仅限${item['境界'] ?? item.level}，终身${item.all_num}颗`;
+    case 'hp': {
+      const coefficient = Number(((0.016 * playerRank(player) + 0.104) * item.buff).toFixed(2));
+      return `恢复最大气血的${percent(coefficient)}%/颗，不回真元`;
+    }
+    case 'all': return '气血、真元全恢复，每次1颗';
+    case 'atk_buff': return `永久基础攻击+${item.buff}/颗`;
+    default: return '暂无可用服药效果';
+  }
+}
+
+function bagDescription(item, player) {
+  if (item.kind === 'pill') {
+    const action = item.buff_type === 'level_up' ? '渡厄突破' : PILL_EFFECTS.has(item.buff_type) ? `使用 ${item.id}` : `物品信息 ${item.id}`;
+    return `${pillSummary(item, player)}；${action}`;
+  }
+  if (item.kind === 'weapon') return `攻击+${percent(item.atk_buff)}%，会心阈值${Math.floor(item.crit_buff * 100)}；使用 ${item.id}（不消耗）`;
+  if (item.kind === 'armor') return `减伤${percent(item.def_buff)}%；使用 ${item.id}（不消耗）`;
+  if (item.kind === 'technique') return `气血+${percent(item.hpbuff)}%、真元+${percent(item.mpbuff)}%、攻击+${percent(item.atkbuff)}%、修炼+${percent(item.ratebuff)}%；使用 ${item.id}（学习1本；替换需明确选择）`;
+  if (item.kind === 'skill') return `${skillEffect(item)}；使用 ${item.id}（学习1本；替换需明确选择）`;
+  if (item.kind === 'herb') return `${item.level}，配方药材；炼丹（先查看消耗再选择）`;
+  if (item.kind === 'furnace') return `每炉额外产出${item.buff}枚，可重复使用；炼丹（不消耗炉具）`;
+  return `暂无可用消耗效果，不能“使用”；物品信息 ${item.id}`;
+}
+
+function skillEffect(item) {
   let effect;
   switch (item.skill_type) {
     case 1:
@@ -84,6 +117,11 @@ function skillInfo(item) {
     default:
       throw new Error(`未知神通类型：${item.id}`);
   }
+  return effect;
+}
+
+function skillInfo(item) {
+  const effect = skillEffect(item);
   return `${effect}；气血消耗为当前气血的${percent(item.hpcost)}%，真元消耗为修为的${percent(item.mpcost)}%；释放判定randint(0,100)≤${item.rate}。`;
 }
 
@@ -124,6 +162,14 @@ function learn(player, item, count) {
   player.equipment[item.kind] = item.id;
   clampVitals(player);
   return `已学会${SLOT_NAMES[item.kind]}：${item.name}，消耗1本。${previous ? `替换${items.get(previous).name}，旧技能不返还。` : ''}\n${itemInfo(item, player)}`;
+}
+
+function useBook(player, item, count) {
+  if (count !== 1) throw new GameError('功法或神通每次学习1本。');
+  checkStock(player, item, 1);
+  const previous = player.equipment[item.kind];
+  if (!previous || previous === item.id) return learn(player, item, count);
+  return `${itemInfo(item, player)}\n当前${SLOT_NAMES[item.kind]}为${items.get(previous).name}。学习${item.name}将消耗1本，并替换当前${SLOT_NAMES[item.kind]}，旧技能不返还。尚未学习或扣除书籍；确定替换请发送“功法修炼 ${item.id}”。`;
 }
 
 function usePill(player, item, count) {
@@ -191,15 +237,88 @@ function shopItems() {
     data.pills[item.id].status === 1 && PILL_EFFECTS.has(item.buff_type));
 }
 
+function seedMerchantMarket(world, now) {
+  if (world.merchantMarketSeeded) return;
+  const offers = getMerchantOffers();
+  const highestId = world.market.reduce((highest, listing) => Math.max(highest, listing.id), 0);
+  const firstId = Math.max(world.nextListingId, safeAdd(highestId, 1, '坊市编号'));
+  const nextId = safeAdd(firstId, offers.length, '坊市编号');
+  const listings = offers.map((offer, index) => ({
+    id: firstId + index, source: 'merchant', merchantKey: offer.key,
+    sellerId: null, sellerName: offer.sellerName, itemId: offer.itemId,
+    count: offer.count, price: offer.price, flavour: offer.flavour, createdAt: now
+  }));
+  world.market.push(...listings);
+  world.nextListingId = nextId;
+  world.merchantMarketSeeded = true;
+}
+
+function merchantEquipmentAllowed(player, item) {
+  return !['weapon', 'armor'].includes(item.kind) || Number(item.rank) >= playerRank(player);
+}
+
+function relevantMarketListings(world, player) {
+  const rank = playerRank(player);
+  const nearest = new Map();
+  for (const item of items.values()) {
+    if (!['herb', 'weapon', 'armor'].includes(item.kind) || Number(item.rank) < rank) continue;
+    nearest.set(item.kind, Math.min(nearest.get(item.kind) ?? Infinity, Number(item.rank)));
+  }
+  const players = [];
+  const categories = new Map(['herb', 'pill', 'weapon', 'armor', 'supply', 'furnace'].map(kind => [kind, []]));
+  for (const listing of world.market) {
+    if (listing.source !== 'merchant') {
+      players.push(listing);
+      continue;
+    }
+    const item = items.get(listing.itemId);
+    const itemRank = Number(item.rank);
+    const relevant = item.kind === 'herb' ? itemRank === nearest.get('herb') || BASIC_RECIPE_HERBS.has(item.id)
+      : item.kind === 'pill' ? item.buff_type === 'level_up' || itemRank >= rank && itemRank <= rank + 3
+        : ['weapon', 'armor'].includes(item.kind) ? itemRank === nearest.get(item.kind) : true;
+    if (relevant) categories.get(item.kind).push(listing);
+  }
+  // 各类交错陈列，入门药材、丹药、装备和用品不用翻遍同一商家的全部货物。
+  const merchants = [];
+  let index = 0;
+  while ([...categories.values()].some(rows => index < rows.length)) {
+    for (const rows of categories.values()) if (rows[index]) merchants.push(rows[index]);
+    index++;
+  }
+  return [...players, ...merchants];
+}
+
+function queryMarket(ctx, input) {
+  const match = input.trim().match(/^(?:(全部)\s*)?(\d+)?$/u);
+  if (!match) throw new GameError('格式：坊市查询 [全部] [页码]，例如“坊市查询 全部 2”。');
+  const all = Boolean(match[1]);
+  const page = match[2] ? positiveInteger(match[2], '页码') : 1;
+  seedMerchantMarket(ctx.world, ctx.now);
+  const listings = all ? ctx.world.market : relevantMarketListings(ctx.world, ctx.player);
+  const pages = Math.max(1, Math.ceil(listings.length / MARKET_PAGE_SIZE));
+  if (page > pages) throw new GameError(`坊市当前共${pages}页，请重新查询。`);
+  const visible = listings.slice((page - 1) * MARKET_PAGE_SIZE, page * MARKET_PAGE_SIZE);
+  ctx.choices = [];
+  const rows = visible.map(listing => {
+    const item = items.get(listing.itemId);
+    const merchant = listing.source === 'merchant';
+    const allowed = !merchant || merchantEquipmentAllowed(ctx.player, item);
+    const owner = !merchant && listing.sellerId === ctx.userId;
+    if (owner) ctx.choices.push({ label: `下架${item.name}`, command: `坊市下架 ${listing.id}` });
+    else if (allowed) ctx.choices.push({ label: `购${item.name}×${listing.count}·${listing.price}灵石`, command: `坊市购买 ${listing.id}` });
+    const seller = `${merchant ? '仙商' : '道友寄售'}·${listing.sellerName}${owner ? '（我的挂单）' : ''}`;
+    return `${listing.id}. ${item.name} [${item.id}] ×${listing.count} · 整批${listing.price}灵石 · ${seller}\n  ${item.level ?? item['境界'] ?? '坊市用品'}${allowed ? '' : '（境界未至，暂不可购）'}${merchant ? `；${listing.flavour}` : ''}`;
+  });
+  const command = targetPage => `坊市查询 ${all ? '全部 ' : ''}${targetPage}`;
+  if (page > 1) ctx.choices.push({ label: '上一页', command: command(page - 1) });
+  if (page < pages) ctx.choices.push({ label: '下一页', command: command(page + 1) });
+  ctx.choices.push({ label: all ? '适境货物' : '查看全部货物', command: all ? '坊市查询' : '坊市查询 全部' });
+  return `本群坊市·${all ? '全部货物' : '适境货物与普通配方药引'}（${page}/${pages}页，共${listings.length}单）\n${rows.length ? rows.join('\n') : '暂无挂单。'}\n${MARKET_HELP}`;
+}
+
 function handleMarket(ctx, action, input) {
   const { player, world, store, groupId, userId, now } = ctx;
-  if (action === '查询' || !action) {
-    const rows = world.market.map(listing => {
-      const item = items.get(listing.itemId);
-      return `${listing.id}. ${item.name} [${item.id}] ×${listing.count} · 整批${listing.price}灵石 · ${listing.sellerName}（${listing.sellerId}）`;
-    });
-    return `本群坊市\n${rows.length ? rows.join('\n') : '暂无挂单。'}\n${MARKET_HELP}`;
-  }
+  if (action === '查询' || !action) return queryMarket(ctx, input);
   if (action === '上架') {
     const match = input.trim().match(/^(\S+)\s+(\d+)(?:\s+(\d+))?$/u);
     if (!match) throw new GameError(MARKET_HELP);
@@ -224,11 +343,21 @@ function handleMarket(ctx, action, input) {
   const listing = world.market[index];
   const item = items.get(listing.itemId);
   if (action === '下架') {
+    if (listing.source === 'merchant') throw new GameError('仙商货物不能由道友下架。');
     if (listing.sellerId !== userId) throw new GameError('只能下架自己的挂单。');
     checkIncoming(player, item, listing.count);
     addItem(player, item.id, listing.count);
     world.market.splice(index, 1);
     return `已下架编号${id}，${item.name}×${listing.count}返还背包。`;
+  }
+  if (listing.source === 'merchant') {
+    if (!merchantEquipmentAllowed(player, item)) throw new GameError(`${item.name}须达到${item.level}才能向仙商购买。`);
+    checkIncoming(player, item, listing.count);
+    spend(player, listing.price);
+    addItem(player, item.id, listing.count);
+    world.market.splice(index, 1);
+    ctx.choices = [{ label: '继续逛坊市', command: '坊市查询' }, { label: '我的背包', command: '我的背包' }];
+    return `向仙商${listing.sellerName}购得编号${id}：${item.name}×${listing.count}，支付整批${listing.price}灵石，已收入背包。`;
   }
   if (listing.sellerId === userId) throw new GameError('不能购买自己的挂单，请使用“坊市下架 编号”。');
   const seller = store.get(groupId, listing.sellerId);
@@ -251,12 +380,23 @@ function handleInventory(ctx) {
   if (!inputMatch) return null;
   if (/^(?:我的背包|背包)$/u.test(text)) {
     requirePlayer(player);
-    const rows = Object.entries(player.inventory).map(([id, count]) => {
-      const item = items.get(id);
-      const equipped = (item.kind === 'weapon' || item.kind === 'armor') && player.equipment[item.kind] === id;
-      return `${item.name} [${id}] ×${count}${equipped ? '（已装备1件）' : ''}`;
+    const groups = [
+      ['丹药', ['pill']], ['装备', ['weapon', 'armor']], ['秘籍', ['technique', 'skill']],
+      ['药材与丹炉', ['herb', 'furnace']], ['特殊物品', ['supply']]
+    ];
+    const inventory = Object.entries(player.inventory).filter(([, count]) => count > 0)
+      .sort(([left], [right]) => Number(left) - Number(right));
+    ctx.choices = inventory.slice(0, 6).map(([id]) => ({ label: items.get(id).name, command: `物品信息 ${id}` }));
+    ctx.choices.push({ label: '商店', command: '修仙商店' }, { label: '炼丹', command: '炼丹' }, { label: '状态', command: '我的状态' });
+    const sections = groups.flatMap(([name, kinds]) => {
+      const rows = inventory.filter(([id]) => kinds.includes(items.get(id).kind)).map(([id, count]) => {
+        const item = items.get(id);
+        const equipped = (item.kind === 'weapon' || item.kind === 'armor') && player.equipment[item.kind] === id;
+        return `${item.name} [${id}] ×${count}${equipped ? '（已装备1件）' : ''} · ${bagDescription(item, player)}`;
+      });
+      return rows.length ? [`【${name}】\n${rows.join('\n')}`] : [];
     });
-    return `${player.name}的背包\n${rows.length ? rows.join('\n') : '空空如也。'}\n使用 名称/ID [数量]；装备 名称/ID；卸下 法器/防具/功法/神通；功法修炼 名称/ID（消耗1本，替换不返还）。\n丹药记录每日用量，不设通用10颗上限；大境界突破丹按各自终身耐药上限。所有背包物品可交易，正在装备须保留1件。`;
+    return `${player.name}的背包\n${sections.length ? sections.join('\n') : '空空如也。'}\n使用 名称/ID [数量]：丹药服用、装备穿戴；秘籍空槽学习，替换先展示确认。也可装备 名称/ID、功法修炼 名称/ID（明确学习，消耗1本，替换不返还）。卸下 法器/防具/功法/神通；物品信息 名称/ID 查看完整效果及使用条件。\n丹药记录每日用量，不设通用10颗上限；大境界突破丹按各自终身耐药上限。所有背包物品可交易，正在装备须保留1件。`;
   }
   if (text === '我的功法') {
     requirePlayer(player);
@@ -270,6 +410,8 @@ function handleInventory(ctx) {
   }
   if (text === '商店' || text === '修仙商店') {
     requirePlayer(player);
+    ctx.choices = shopItems().slice(0, 8).map(item => ({ label: `${item.name}×1·${item.price}灵石`, command: `购买 ${item.id} 1` }));
+    ctx.choices.push({ label: '背包', command: '我的背包' });
     return `修仙商店（仅原版有售价且开放的可用普通丹药）\n${shopItems().map(item => `${item.id}. ${item.name} · 每颗${item.price}灵石`).join('\n')}\n购买 名称/ID [数量]，例如“购买1101 2”。购买没有额外境界限制；服药须满足对应条件。渡厄丹用于“渡厄突破”。`;
   }
   const { market } = inputMatch;
@@ -327,8 +469,8 @@ function handleInventory(ctx) {
   }
   if (item.kind === 'weapon' || item.kind === 'armor') return equip(player, item, count);
   if (item.kind === 'pill') return usePill(player, item, count);
-  if (item.kind === 'technique' || item.kind === 'skill') throw new GameError('主功法和神通请使用“功法修炼 物品名/ID”，学习消耗1本。');
+  if (item.kind === 'technique' || item.kind === 'skill') return useBook(player, item, count);
   throw new GameError('此物品不能服用或装备；本次秘境和悬赏不消耗藏宝图、悬赏令。');
 }
 
-module.exports = { handleInventory };
+module.exports = { handleInventory, pillSummary };

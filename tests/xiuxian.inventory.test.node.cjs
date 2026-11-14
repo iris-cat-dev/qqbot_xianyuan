@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createGame } = require('../src/engine');
 const { openStore } = require('../src/store');
-const { data } = require('../src/rules');
+const { data, stats } = require('../src/rules');
 
 const MAX = Number.MAX_SAFE_INTEGER;
 
@@ -67,14 +67,20 @@ function bagRows(message) {
 }
 
 function listingRows(message) {
-  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d+) · 整批(\d+)灵石 · .*（([^）]+)）$/gmu)].map(match => ({
+  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d+) · 整批(\d+)灵石 · (仙商|道友寄售)·(.+)$/gmu)].map(match => ({
     id: Number(match[1]), itemId: match[2], count: Number(match[3]),
-    price: Number(match[4]), sellerId: match[5]
+    price: Number(match[4]), source: match[5] === '仙商' ? 'merchant' : 'player',
+    sellerName: match[6].replace('（我的挂单）', '')
   }));
+}
+
+function playerListings(s, userId) {
+  return s.world().market.filter(listing => listing.source !== 'merchant' && (!userId || listing.sellerId === userId));
 }
 
 test('背包查询显示数量和装备占用，装备切换与卸下不消耗物品', t => {
   const s = session(t);
+  s.patch(player => { player.inventory = {}; });
   assert.deepEqual(bagRows(s.run('我的背包').message), []);
   s.patch(player => { player.inventory = { '7001': 1, '7002': 2, '6001': 1, '6011': 1 }; });
   const inventory = s.player().inventory;
@@ -114,7 +120,7 @@ test('唯一已装备法器和防具不能寄售，多余件可售且卸下后�
   s.run('坊市上架7001 10000');
   assert.equal(s.player().inventory['7001'], 1);
   assert.equal(s.player().equipment.weapon, '7001');
-  assert.equal(s.world().market[0].count, 1);
+  assert.equal(playerListings(s, 'a')[0].count, 1);
   s.reject('坊市上架7001 10000');
   s.run('卸下武器');
   s.run('坊市上架7001 10000');
@@ -122,7 +128,7 @@ test('唯一已装备法器和防具不能寄售，多余件可售且卸下后�
   s.run('卸下防具');
   s.run('坊市上架6001 10000');
   assert.equal(s.player().inventory['6001'], undefined);
-  assert.equal(s.world().market.length, 3);
+  assert.equal(playerListings(s, 'a').length, 3);
 });
 
 test('主功法学习消耗一本，重复拒绝，更换不返还且降低上限时钳制气血真元', t => {
@@ -172,10 +178,49 @@ test('物品操作错误类别、缺书、批量学习和空输入均不改变�
   s.patch(player => { player.inventory = { '9001': 2, '8001': 2, '1101': 2, '10000001': 1 }; });
   for (const command of [
     '装备9001', '功法修炼1101', '功法修炼9001 2', '功法修炼8001 2',
-    '功法修炼9002', '使用9001', '使用8001', '使用10000001',
+    '功法修炼9002', '使用9001 2', '使用8001 2', '使用10000001',
     '卸下1101', '卸下9001', '卸下 不存在的物品', '物品信息', '物品信息不存在',
     '装备', '功法修炼', '使用', '卸下', '购买'
   ]) s.reject(command);
+});
+
+test('使用秘籍在空槽学习，已有技能只提示明确替换，不扣新书或吞掉旧技能', t => {
+  const s = session(t);
+  s.patch(player => { player.inventory = { '9001': 2, '9002': 1, '8001': 2, '8003': 1 }; });
+  s.run('使用9001');
+  s.run('使用8001');
+  assert.equal(s.player().equipment.technique, '9001');
+  assert.equal(s.player().equipment.skill, '8001');
+  assert.equal(s.player().inventory['9001'], 1);
+  assert.equal(s.player().inventory['8001'], 1);
+  const before = s.snapshot();
+  assert.match(s.run('使用9002').message, /功法修炼 9002/u);
+  assert.match(s.run('使用8003').message, /功法修炼 8003/u);
+  assert.deepEqual(s.snapshot(), before);
+  s.run('功法修炼9002');
+  s.run('功法修炼8003');
+  assert.equal(s.player().equipment.technique, '9002');
+  assert.equal(s.player().equipment.skill, '8003');
+  assert.deepEqual(s.player().inventory, { '9001': 1, '8001': 1 });
+});
+
+test('背包分组提供真实简要效果及物品动作，查看不服药、不学习或消耗稀有物品', t => {
+  const s = session(t);
+  s.patch(player => {
+    player.inventory = { '1101': 2, '1999': 1, '7001': 1, '9001': 1, '8001': 1, '3106': 1, '4002': 1, '10000001': 1 };
+  });
+  const before = s.snapshot();
+  const message = s.run('背包').message;
+  const groups = new Map([...message.matchAll(/【([^】]+)】\n([\s\S]*?)(?=\n【|\n使用 名称|$)/gu)].map(match => [match[1], match[2]]));
+  assert.deepEqual([...groups.keys()], ['丹药', '装备', '秘籍', '药材与丹炉', '特殊物品']);
+  assert.match(groups.get('丹药'), /\[1101\].*使用 1101/u);
+  assert.match(groups.get('丹药'), /\[1999\].*渡厄突破/u);
+  assert.match(groups.get('装备'), /\[7001\].*攻击\+8%.*使用 7001/u);
+  assert.match(groups.get('秘籍'), /\[9001\].*气血\+3%.*使用 9001/u);
+  assert.match(groups.get('药材与丹炉'), /\[3106\].*九品药材.*炼丹/u);
+  assert.match(groups.get('药材与丹炉'), /\[4002\].*额外产出1枚.*不消耗/u);
+  assert.match(groups.get('特殊物品'), /\[10000001\].*物品信息 10000001/u);
+  assert.deepEqual(s.snapshot(), before);
 });
 
 test('恢复气血丹支持名称连写及批量，上限截断且满血不耗药不恢复真元', t => {
@@ -309,7 +354,7 @@ test('永久攻击丹批量累积基础攻击，再与主功法和法器加成�
   assert.deepEqual([after.hp, after.mp, after.exp, after.realm, after.pillBonus],
     [before.hp, before.mp, before.exp, before.realm, before.pillBonus]);
   const expectedAttack = Math.floor((Math.floor(after.exp / 10) + 1440) * (1 + 0.03 + 0.08));
-  assert.equal(Number(s.run('我的状态').message.match(/攻击：(\d+)/u)[1]), expectedAttack);
+  assert.equal(stats(after).attack, expectedAttack);
   s.run('卸下法器');
   assert.equal(s.player().attackBonus, 1440);
 });
@@ -383,7 +428,7 @@ test('物品信息提供实际恢复系数、耐药余量和装备属性，查�
 
 test('商店只列真实开放有价丹药，低境界照常买药且不能购买无价丹或装备', t => {
   const s = session(t);
-  s.patch(player => { player.money = 1_000_000; });
+  s.patch(player => { player.money = 1_000_000; player.inventory = {}; });
   const before = s.snapshot();
   const stock = [...s.run('修仙商店').message.matchAll(/^(\d+)\. .* · 每颗(\d+)灵石$/gmu)]
     .map(match => ({ id: match[1], price: Number(match[2]) }));
@@ -423,41 +468,49 @@ test('坊市上架查询整批交易，卖方扣税到账且买方收整批物�
   s.register('b');
   s.patch(player => { player.inventory = { '1101': 5 }; player.money = 100; });
   s.patch(player => { player.money = 20_001; }, 'b');
-  assert.deepEqual(listingRows(s.run('坊市').message), []);
+  s.run('坊市');
+  assert.deepEqual(playerListings(s), []);
+  assert.ok(s.world().market.some(listing => listing.source === 'merchant'));
+  const merchants = s.world().market.filter(listing => listing.source === 'merchant');
   s.run('坊市上架 生骨丹 20001 3');
   assert.equal(s.player().inventory['1101'], 2);
-  assert.equal(s.world().nextListingId, 2);
-  assert.equal(s.world().market[0].createdAt, Date.parse('2026-11-13T01:00:00Z'));
+  const listing = playerListings(s, 'a')[0];
+  assert.equal(listing.source, undefined);
+  assert.equal(listing.createdAt, Date.parse('2026-11-13T01:00:00Z'));
   const listed = s.snapshot();
-  assert.deepEqual(listingRows(s.run('坊市查询', 'b').message), [
-    { id: 1, itemId: '1101', count: 3, price: 20_001, sellerId: 'a' }
+  assert.deepEqual(listingRows(s.run('坊市查询', 'b').message).filter(row => row.source === 'player'), [
+    { id: listing.id, itemId: '1101', count: 3, price: 20_001, source: 'player', sellerName: 'a' }
   ]);
   assert.deepEqual(s.snapshot(), listed);
-  s.reject('坊市购买1');
-  s.reject('坊市下架1', 'b');
-  s.run('坊市购买1', 'b');
+  s.reject(`坊市购买 ${listing.id}`);
+  s.reject(`坊市下架 ${listing.id}`, 'b');
+  s.run(`坊市购买 ${listing.id}`, 'b');
   assert.equal(s.player('b').inventory['1101'], 3);
   assert.equal(s.player('b').money, 0);
   assert.equal(s.player().money, 18_101);
   assert.equal(s.player().money + s.player('b').money, 100 + 20_001 - 2000);
   assert.equal(s.player().inventory['1101'] + s.player('b').inventory['1101'], 5);
-  assert.deepEqual(s.world().market, []);
-  s.reject('坊市购买1', 'b');
-  s.reject('坊市下架1');
+  assert.deepEqual(playerListings(s), []);
+  assert.deepEqual(s.world().market.filter(row => row.source === 'merchant'), merchants);
+  s.reject(`坊市购买 ${listing.id}`, 'b');
+  s.reject(`坊市下架 ${listing.id}`);
 });
 
 test('坊市下架返还整批，可再次上架且编号不复用', t => {
   const s = session(t);
   s.patch(player => { player.inventory = { '9001': 2 }; });
+  s.run('坊市查询');
   s.run('坊市上架9001 10000 2');
+  const first = playerListings(s, 'a')[0];
   assert.equal(s.player().inventory['9001'], undefined);
-  s.run('坊市下架1');
+  s.run(`坊市下架 ${first.id}`);
   assert.equal(s.player().inventory['9001'], 2);
-  assert.deepEqual(s.world().market, []);
+  assert.deepEqual(playerListings(s), []);
   s.run('坊市上架9001 10000');
-  assert.equal(s.world().market[0].id, 2);
-  assert.equal(s.world().market[0].count, 1);
-  assert.equal(s.world().nextListingId, 3);
+  const second = playerListings(s, 'a')[0];
+  assert.ok(second.id > first.id);
+  assert.equal(second.count, 1);
+  assert.ok(s.world().nextListingId > second.id);
 });
 
 test('坊市每人最多十单，别人配额独立，下架后自己的配额释放', t => {
@@ -465,17 +518,19 @@ test('坊市每人最多十单，别人配额独立，下架后自己的配额�
   s.register('b');
   s.patch(player => { player.inventory = { '1101': 12 }; });
   s.patch(player => { player.inventory = { '1101': 1 }; }, 'b');
+  s.run('坊市查询');
   for (let i = 0; i < 10; i++) s.run('坊市上架1101 10000');
-  assert.equal(s.world().market.length, 10);
+  assert.equal(playerListings(s, 'a').length, 10);
+  const removedId = playerListings(s, 'a')[0].id;
   assert.equal(s.player().inventory['1101'], 2);
   s.reject('坊市上架1101 10000');
   s.run('坊市上架1101 10000', 'b');
-  assert.equal(s.world().market.length, 11);
-  s.run('坊市下架1');
+  assert.equal(playerListings(s).length, 11);
+  s.run(`坊市下架 ${removedId}`);
   assert.equal(s.player().inventory['1101'], 3);
   s.run('坊市上架1101 10000');
-  assert.equal(s.world().market.filter(listing => listing.sellerId === 'a').length, 10);
-  assert.equal(s.world().nextListingId, 13);
+  assert.equal(playerListings(s, 'a').length, 10);
+  assert.ok(playerListings(s, 'a').every(listing => listing.id !== removedId));
 });
 
 test('坊市非法格式、最低价格、缺库存和安全整数边界上架均不扣物品', t => {
@@ -497,14 +552,16 @@ test('坊市缺钱购买不半扣，补足后成交', t => {
   s.register('b');
   s.patch(player => { player.inventory = { '1101': 2 }; player.money = 50; });
   s.patch(player => { player.money = 9999; player.inventory = { '1101': 1 }; }, 'b');
+  s.run('坊市查询');
   s.run('坊市上架1101 10000 2');
-  s.reject('坊市购买1', 'b');
+  const listing = playerListings(s, 'a')[0];
+  s.reject(`坊市购买 ${listing.id}`, 'b');
   s.patch(player => { player.money = 10_000; }, 'b');
-  s.run('坊市购买1', 'b');
+  s.run(`坊市购买 ${listing.id}`, 'b');
   assert.equal(s.player('b').money, 0);
   assert.equal(s.player('b').inventory['1101'], 3);
   assert.equal(s.player().money, 9050);
-  assert.deepEqual(s.world().market, []);
+  assert.deepEqual(playerListings(s), []);
 });
 
 test('坊市买家库存、卖家余额及下架返货溢出保留挂单和所有余额', t => {
@@ -512,19 +569,22 @@ test('坊市买家库存、卖家余额及下架返货溢出保留挂单和所�
   s.register('b');
   s.patch(player => { player.inventory = { '1101': 2 }; player.money = 0; });
   s.patch(player => { player.inventory = { '1101': MAX }; player.money = 10_000; }, 'b');
+  s.run('坊市查询');
   s.run('坊市上架1101 10000 2');
-  s.reject('坊市购买1', 'b');
+  const listing = playerListings(s, 'a')[0];
+  s.reject(`坊市购买 ${listing.id}`, 'b');
   s.patch(player => { player.inventory = {}; }, 'b');
   s.patch(player => { player.money = MAX; });
-  s.reject('坊市购买1', 'b');
+  s.reject(`坊市购买 ${listing.id}`, 'b');
   s.patch(player => { player.inventory = { '1101': MAX }; });
-  s.reject('坊市下架1');
+  s.reject(`坊市下架 ${listing.id}`);
 });
 
 test('送灵石按真实用户ID同群转移，守恒且允许转出全部安全整数余额', t => {
   const s = session(t);
   s.register('b');
   s.patch(player => { player.money = 20_000; });
+  s.patch(player => { player.money = 0; }, 'b');
   s.run('送灵石 @显示名不用于定位 12345', 'a', 'b');
   assert.equal(s.player().money, 7655);
   assert.equal(s.player('b').money, 12_345);
@@ -541,6 +601,7 @@ test('送灵石非法数量、缺目标、自转账、目标不存在、跨群�
   const s = session(t);
   s.register('b');
   s.register('c', 'other');
+  const crossGroupBefore = s.player('c', 'other');
   s.patch(player => { player.money = 100; });
   for (const value of ['', '0', '-0', '-1', '+1', '1.5', 'Infinity', 'NaN', '9007199254740992']) {
     s.reject(`送灵石 @b ${value}`, 'a', 'b');
@@ -550,7 +611,7 @@ test('送灵石非法数量、缺目标、自转账、目标不存在、跨群�
   s.reject('送灵石100', 'a', 'missing');
   s.reject('送灵石100', 'a', 'c');
   assert.equal(s.player('c'), null);
-  assert.equal(s.player('c', 'other').money, 0);
+  assert.deepEqual(s.player('c', 'other'), crossGroupBefore);
   s.reject('送灵石101', 'a', 'b');
   const before = s.snapshot();
   assert.throws(() => s.run('送灵石1', 'a', ''), TypeError);

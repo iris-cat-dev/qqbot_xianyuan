@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createGame } = require('../src/engine');
 const { openStore } = require('../src/store');
-const { data, stats } = require('../src/rules');
+const { data, items, stats } = require('../src/rules');
 
 function session(t) {
   const directory = mkdtempSync(join(tmpdir(), 'xiuxian-expansion-'));
@@ -32,7 +32,8 @@ function session(t) {
     patchWorld(change) { const world = store.getWorld('group'); change(world); store.saveWorld('group', world); },
     advanceMinutes(minutes) { now += minutes * 60_000; },
     advanceSeconds(seconds) { now += seconds * 1_000; },
-    setRandom(value) { random = value; }
+    setRandom(value) { random = value; },
+    parse(text, userId = 'a') { return game.parseInput({ text, userId, groupId: 'group', nickname: userId }); },
   };
 }
 
@@ -103,6 +104,163 @@ test('洞天生产药材与灵石，炼丹配方原子消耗并按炉具产出',
   assert.deepEqual(s.player(), settled);
 });
 
+test('查看洞天只领取成熟田矿的一批，显示产出和下一次时间，重复查看不重复奖励', t => {
+  const s = session(t);
+  s.register();
+  seedMoney(s, 10_000_000);
+  s.run('洞天福地购买');
+  s.run('灵田开垦');
+  s.run('灵矿开垦');
+  s.run('灵矿开垦');
+  s.patch(player => { player.inventory = {}; player.alchemy.collectionLevel = 1; });
+  const waiting = s.run('我的洞天福地').message;
+  assert.match(waiting, /灵田：2\/10块，240分钟/u);
+  assert.match(waiting, /灵矿：2\/6块，57分钟/u);
+  const before = s.player();
+  s.advanceMinutes(1_000);
+  const receipt = s.run('我的洞天福地').message;
+  const harvested = s.player();
+  assert.equal(harvested.money - before.money, 40_000);
+  assert.equal(Object.values(harvested.inventory).reduce((sum, count) => sum + count, 0), 3);
+  assert.match(receipt, /收获3株药材/u);
+  assert.match(receipt, /收获40000灵石/u);
+  assert.match(receipt, /灵田：2\/10块，240分钟/u);
+  assert.match(receipt, /灵矿：2\/6块，57分钟/u);
+  s.run('我的洞天福地');
+  s.run('灵田收取');
+  s.run('灵矿收取');
+  assert.deepEqual(s.player(), harvested);
+  s.advanceMinutes(57);
+  const mineOnly = s.run('我的洞天福地').message;
+  assert.equal(s.player().money, harvested.money + 40_000);
+  assert.deepEqual(s.player().inventory, harvested.inventory);
+  assert.match(mineOnly, /灵田：2\/10块，183分钟/u);
+  assert.match(mineOnly, /收获40000灵石/u);
+});
+
+test('炼丹编号和丹药名沿用展示组合，与手工配方消耗、炉具产量及经验完全一致', t => {
+  const s = session(t);
+  s.register('a'); s.register('b');
+  for (const userId of ['a', 'b']) s.patch(player => {
+    player.inventory = { '3001': 30, '3002': 30, '4002': 1, '1999': 1, '10000001': 1 };
+    player.alchemy.fireLevel = 1;
+  }, userId);
+  const inventory = s.player().inventory;
+  const preview = s.run('炼丹').message;
+  s.run('炼丹', 'b');
+  assert.deepEqual(s.player().inventory, inventory);
+  const option = s.player().alchemy.recommendations[0];
+  const recipe = `配方 主药${items.get(option.mainId).name}${option.mainCount} 药引${items.get(option.catalystId).name}${option.catalystCount} 辅药${items.get(option.auxiliaryId).name}${option.auxiliaryCount} 丹炉${items.get(option.furnaceId).name}`;
+  const amount = 1 + items.get(option.furnaceId).buff + 1;
+  assert.ok(preview.includes(recipe));
+  assert.ok(preview.includes(`1. ${items.get(option.pillId).name}×${amount}`));
+  assert.ok(preview.includes('库存30→'));
+  assert.ok(preview.includes(items.get(option.mainId).level));
+  assert.ok(preview.includes(`物品信息 ${option.pillId}`));
+  assert.equal(s.run('炼丹 1').handled, true);
+  s.run(recipe, 'b');
+  assert.deepEqual(s.player().inventory, s.player('b').inventory);
+  assert.deepEqual(s.player().alchemy, s.player('b').alchemy);
+  assert.equal(s.player().inventory[option.pillId], amount);
+  assert.equal(s.player().inventory[option.furnaceId], 1);
+  assert.equal(s.player().inventory['1999'], 1);
+  assert.equal(s.player().inventory['10000001'], 1);
+  s.run(`炼丹 ${items.get(option.pillId).name}`);
+  s.run(recipe, 'b');
+  assert.deepEqual(s.player().inventory, s.player('b').inventory);
+  assert.deepEqual(s.player().alchemy, s.player('b').alchemy);
+  assert.equal(s.player().inventory[option.pillId], amount * 2);
+});
+
+test('炼丹按钮携带已展示的完整组合，刷新推荐后不换料；缺料原子拒绝', t => {
+  const s = session(t);
+  s.register();
+  s.patch(player => { player.inventory = { '3001': 30, '3002': 30, '4002': 1 }; player.alchemy.fireLevel = 1; });
+  const shown = s.run('炼丹');
+  const option = s.player().alchemy.recommendations[0];
+  const choice = shown.choices[0];
+  assert.ok(s.parse(choice.command));
+  const consumption = new Map();
+  for (const [id, count] of [[option.mainId, option.mainCount], [option.catalystId, option.catalystCount], [option.auxiliaryId, option.auxiliaryCount]]) consumption.set(id, (consumption.get(id) ?? 0) + count);
+  s.patch(player => { player.alchemy.recommendations = []; });
+  const before = s.player();
+  s.run(choice.command);
+  const after = s.player();
+  for (const [id, count] of consumption) assert.equal(after.inventory[id], before.inventory[id] - count);
+  assert.equal(after.inventory[option.pillId], 1 + items.get(option.furnaceId).buff + before.alchemy.fireLevel);
+  assert.equal(after.inventory[option.furnaceId], before.inventory[option.furnaceId]);
+  assert.equal(after.money, before.money);
+  s.patch(player => { delete player.inventory[option.mainId]; });
+  const missing = s.player();
+  s.run(choice.command);
+  assert.deepEqual(s.player(), missing);
+});
+
+test('商店按钮按真实售价购买已展示的一颗丹药，入门导航均能规范解析', t => {
+  const s = session(t);
+  const joined = s.register();
+  for (const option of joined.choices) assert.ok(s.parse(option.command));
+  for (const text of ['修仙帮助', '我的状态', '我的背包', '宗门列表']) {
+    const result = s.run(text);
+    for (const option of result.choices) assert.ok(s.parse(option.command));
+  }
+  s.patch(player => { player.money = 1_000_000; });
+  const shop = s.run('修仙商店');
+  const choice = shop.choices.find(option => /^购买 \d+ 1$/u.test(option.command));
+  assert.ok(choice);
+  assert.ok(s.parse(choice.command));
+  const id = choice.command.split(' ')[1];
+  const before = s.player();
+  s.run(choice.command);
+  assert.equal(s.player().money, before.money - items.get(id).price);
+  assert.equal(s.player().inventory[id], (before.inventory[id] ?? 0) + 1);
+});
+
+test('炼丹一次列齐药材与丹炉缺口，库存变化后选编号不换料或暗用珍贵物品', t => {
+  const s = session(t);
+  s.register();
+  s.patch(player => { player.inventory = {}; });
+  let before = s.player();
+  const missing = s.run('炼丹').message;
+  assert.match(missing, /缺少药材/u);
+  assert.match(missing, /缺少炼丹炉/u);
+  assert.deepEqual(s.player(), before);
+  const manualMissing = s.run('配方 主药恒心草3 药引红绫草1 辅药红绫草3 丹炉陨铁炉').message;
+  assert.match(manualMissing, /恒心草需要3株/u);
+  assert.match(manualMissing, /红绫草需要4株/u);
+  assert.match(manualMissing, /炼丹炉陨铁炉需要1件/u);
+  assert.deepEqual(s.player(), before);
+  s.patch(player => { player.inventory = { '3001': 30, '3002': 30, '4003': 1 }; });
+  s.run('炼丹');
+  const shown = s.player().alchemy.recommendations;
+  const option = shown[0];
+  s.patch(player => {
+    delete player.inventory[option.mainId];
+    delete player.inventory[option.furnaceId];
+    player.inventory['3106'] = 10;
+    player.inventory['1999'] = 1;
+  });
+  before = s.player();
+  const stale = s.run('炼丹 1').message;
+  assert.ok(stale.includes(items.get(option.mainId).name));
+  assert.ok(stale.includes(items.get(option.furnaceId).name));
+  assert.deepEqual(s.player(), before);
+  assert.deepEqual(s.player().alchemy.recommendations, shown);
+});
+
+test('受限推荐未命中仍保留真实手工丹方，不把搜索失败当作绝对无解', t => {
+  const s = session(t);
+  s.register();
+  s.patch(player => { player.inventory = { '3001': 30, '4003': 1 }; });
+  const before = s.player();
+  assert.match(s.run('炼丹').message, /推荐搜索未找到/u);
+  assert.deepEqual(s.player(), before);
+  s.run('配方 主药恒心草3 药引恒心草1 辅药恒心草3 丹炉陨铁炉');
+  assert.equal(s.player().inventory['3001'], 23);
+  assert.equal(s.player().inventory['2000'], 1);
+  assert.equal(s.player().inventory['4003'], 1);
+});
+
 test('赠送、偷窃、双修和打劫均在同群跨玩家事务内结算', t => {
   const s = session(t);
   s.register('a'); s.register('b');
@@ -132,19 +290,20 @@ test('宗门治理、定时资材、任务与攻击修炼形成完整循环', t 
   const realm = data.realms.findIndex(entry => entry.name === '元婴境圆满');
   s.patch(player => { player.realm = realm; player.exp = data.realms[realm].exp; player.hp = player.exp; player.mp = Math.floor(player.exp / 2); player.money = 10_000_000; }, 'owner');
   s.run('创建宗门 青云宗', 'owner');
-  s.run('加入宗门 1', 'member');
+  const sectId = s.player('owner').sectId;
+  s.run(`加入宗门 ${sectId}`, 'member');
   s.run('宗门职位变更 @member 3', 'owner', 'member');
   assert.equal(s.player('member').sectPosition, 3);
   s.run('宗门捐献 5000000', 'owner');
   s.advanceMinutes(120);
   s.run('我的宗门', 'owner');
-  assert.equal(s.world().sects['1'].materials, 5_000_000);
+  assert.equal(s.world().sects[sectId].materials, 5_000_000);
   const attackBefore = stats(s.player('owner')).attack;
   s.run('升级攻击修炼', 'owner');
   assert.equal(s.player('owner').attackPractice, 1);
   assert.ok(stats(s.player('owner')).attack > attackBefore);
   assert.match(s.run('宗门功法搜寻', 'owner').message, /搜寻到/u);
-  assert.equal(s.world().sects['1'].techniques.length, 1);
+  assert.equal(s.world().sects[sectId].techniques.length, 1);
   s.run('宗门任务接取', 'owner');
   s.advanceMinutes(15);
   assert.match(s.run('宗门任务完成', 'owner').message, /完成狩猎邪修/u);

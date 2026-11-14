@@ -2,8 +2,8 @@
 
 const {
   data, GameError, MINUTE, integer, dayKey, drawRoot, stats, clampVitals,
-  addExp, addItem, removeItem, requirePlayer, requireIdle, spend,
-  remaining, breakthroughRate, trainingBoost
+  addExp, addItem, removeItem, requirePlayer, spend, expCap,
+  remaining, breakthroughRate, isMajorBreakthrough, trainingBoost
 } = require('./rules');
 const { recordJourney } = require('./journey');
 const fairies = require('../data/fairies.json');
@@ -19,7 +19,9 @@ function createPlayer(userId, nickname, now, random) {
     giftClaims: 0, giftAt: null, board: null,
     daily: { date: dayKey(now), refreshes: 0, pillUses: {}, sectTasks: 0, sectElixirClaimed: false, dualCultivations: 0 }, createdAt: now,
     attackBonus: 0, pillTotals: {}, bossPoints: 0, lastDuelAt: null,
-    breakthroughTrial: null, riftAdventure: null, insightReviews: [], journey: [], journeySequence: 0,
+    riftAdventure: null, adventure: null, adventureReadyAt: null, trainingAt: now,
+    cultivationEventAt: null, storyThread: null,
+    journey: [], journeySequence: 0,
     bank: null, estate: null,
     alchemy: { collectionLevel: 0, fireLevel: 0, exp: 0, records: {}, exam: { points: 0, current: null } },
     sectId: null, sectPosition: null, sectContribution: 0, attackPractice: 0,
@@ -28,24 +30,56 @@ function createPlayer(userId, nickname, now, random) {
   };
 }
 
+function getGuidance(player, now) {
+  if (!player) return null;
+  const attributes = stats(player);
+  const next = data.realms[player.realm + 1];
+  const major = isMajorBreakthrough(player);
+  const until = major && player.breakthroughAt !== null ? player.breakthroughAt + 60 * MINUTE : null;
+  const cooldownUntil = until !== null && now < until ? until : null;
+  const mode = player.activity?.kind === 'closing' ? 'closing' : player.activity ? 'busy' : 'passive';
+  return {
+    cultivation: {
+      mode, expCap: expCap(player), hpCap: attributes.maxHp,
+      expPerMinute: mode === 'busy' ? 0 : 30 * attributes.efficiency * trainingBoost(player)
+    },
+    newcomerGift: { claimed: player.giftClaims > 0, automaticOnJoin: true, firstGiftAmount: data.gifts[0].money },
+    breakthrough: next ? {
+      nextRealm: next.name, requiredExp: next.exp, successRate: breakthroughRate(player), cooldownUntil,
+      ready: player.exp >= next.exp && cooldownUntil === null && player.activity?.kind !== 'rift'
+    } : null
+  };
+}
+
+function progressionChoices(player, now) {
+  if (!player) return [{ label: '踏入仙途', command: '我要修仙' }, { label: '修仙帮助', command: '修仙帮助' }];
+  const choices = [{ label: '状态', command: '我的状态' }, { label: '历练', command: '历练' }];
+  if (getGuidance(player, now).breakthrough?.ready) choices.push({ label: '突破', command: '突破' });
+  choices.push({ label: '背包', command: '我的背包' }, { label: '修仙帮助', command: '修仙帮助' });
+  return choices;
+}
+
 function info(player, now) {
   const attributes = stats(player);
-  const boost = trainingBoost(player);
-  const realm = data.realms[player.realm];
   const next = data.realms[player.realm + 1];
   const activity = player.activity;
-  const state = activity ? `${activity.label}（已过${Math.floor((now - activity.startedAt) / MINUTE)}分钟；${activity.finishCommand}结算）` : '空闲';
+  const encounter = player.adventure;
+  const resume = encounter?.source === 'cultivation' ? '修炼事件' : '历练';
+  const state = activity ? `${activity.label}（${activity.finishCommand}继续）`
+    : encounter?.status === 'generating' ? `机缘将现（${resume}续接）`
+      : encounter?.status === 'awaiting' ? `${encounter.scene?.title ?? '仙途遭遇'}，待你行动`
+        : encounter?.status === 'judging' ? `此番行动尚未落定（${resume}续接）` : '自动修炼中';
   const partner = player.romance?.partnerFairyId
     ? fairies.find(fairy => fairy.id === player.romance.partnerFairyId) : null;
+  const ready = next && player.exp >= next.exp;
   return [
-    `${player.name} · ${realm.name}`,
-    `灵根：${player.root.name}（${player.root.type}，${player.root.speed}倍）`,
-    `修为：${player.exp}${next ? ` / 突破需${next.exp}` : '（最高境界）'}`,
-    `灵石：${player.money} · 战力：${attributes.power}`,
-    `气血：${player.hp}/${attributes.maxHp} · 真元：${player.mp}/${attributes.maxMp}`,
-    `攻击：${attributes.attack} · 会心：${(attributes.crit * 100).toFixed(1)}% · 减伤：${(attributes.defense * 100).toFixed(1)}%`,
-    ...(partner ? [`仙缘：与${partner.name}结为道侣`] : []),
-    `修炼效率：${attributes.efficiency.toFixed(2)}倍${boost > 1 ? `（前期×${boost}）` : ''} · 闭关${Math.floor(30 * attributes.efficiency * boost)}修为/分钟 · 状态：${state}`
+    `${player.name} · ${data.realms[player.realm].name} · ${player.root.name}`,
+    `修为 ${player.exp}${next ? `/${next.exp}` : '（最高境界）'} · 灵石 ${player.money} · 战力 ${attributes.power}`,
+    `气血 ${player.hp}/${attributes.maxHp} · 真元 ${player.mp}/${attributes.maxMp}`,
+    ...(partner ? [`道侣：${partner.name}`] : []),
+    `状态：${state} · 修炼${Math.floor(30 * attributes.efficiency * trainingBoost(player))}修为/分钟`,
+    ready ? `下一步：突破 → ${next.name}（${probabilityText(player)}）`
+      : '下一步：历练；查看背包或修仙帮助可展开进阶玩法。'
   ].join('\n');
 }
 
@@ -53,45 +87,61 @@ function checkBreakthrough(player, now) {
   const next = data.realms[player.realm + 1];
   if (!next) throw new GameError('你已抵达天道之上，无须再突破。');
   if (player.exp < next.exp) throw new GameError(`修为不足，突破到${next.name}还需${next.exp - player.exp}修为。`);
-  if (player.breakthroughAt !== null && now < player.breakthroughAt + 60 * MINUTE) {
-    throw new GameError(`突破冷却中，还需${remaining(player.breakthroughAt + 60 * MINUTE, now)}分钟。`);
+  if (isMajorBreakthrough(player) && player.breakthroughAt !== null && now < player.breakthroughAt + 60 * MINUTE) {
+    throw new GameError(`大境界突破冷却中，还需${remaining(player.breakthroughAt + 60 * MINUTE, now)}分钟；可先历练。`);
   }
   return next;
 }
 
 function probabilityText(player) {
-  const threshold = breakthroughRate(player);
-  // 保留原版 randint(0, 100) < P；100不是必成，避免向玩家显示虚假的100%。
-  const chance = Math.min(101, threshold) / 101 * 100;
-  return `突破成功率：${chance.toFixed(2)}%（0～100掷骰，小于${threshold}成功）`;
+  return `成功率${breakthroughRate(player)}%${isMajorBreakthrough(player) ? '，失败可能损修为；渡厄突破可用一枚渡厄丹保护' : '，无需答题或冷却'}`;
 }
 
-function settleClosing(player, now, useMoney = false) {
-  if (player.activity?.kind !== 'closing') throw new GameError('你没有在闭关，先发送“闭关”。');
-  const minutes = Math.max(0, Math.round((now - player.activity.startedAt) / MINUTE * 100) / 100);
-  const attributes = stats(player);
-  const base = Math.floor(minutes * 30 * attributes.efficiency * trainingBoost(player));
+function settleTraining(player, now, useMoney = false) {
+  const closing = player.activity?.kind === 'closing';
+  player.trainingAt ??= closing ? player.activity.startedAt : now;
+  if (player.activity && !closing) {
+    player.trainingAt = now;
+    return null;
+  }
+  if (closing) {
+    player.trainingAt = Math.min(player.trainingAt, player.activity.startedAt);
+    player.activity = null;
+  }
+  const rate = 30 * stats(player).efficiency * trainingBoost(player);
+  const elapsed = Math.max(0, now - player.trainingAt);
+  const base = Math.floor(elapsed / MINUTE * rate);
+  if (base === 0) return null;
   const cost = useMoney ? Math.min(base, player.money) : 0;
   spend(player, cost);
-  const total = base + cost;
   const oldHp = player.hp;
   const oldMp = player.mp;
+  const gain = addExp(player, base + cost);
+  const attributes = stats(player);
   const speed = data.realms[player.realm].speed;
-  player.hp = Math.min(attributes.maxHp, player.hp + Math.floor(total * 20 * speed));
-  player.mp = Math.min(attributes.maxMp, player.mp + Math.floor(total * 10 * speed));
-  const gain = addExp(player, total);
-  player.activity = null;
-  recordJourney(player, 'closing', now, { minutes, expGain: gain, hpRecovered: player.hp - oldHp, mpRecovered: player.mp - oldMp });
-  return `闭关${minutes}分钟，增加${gain}修为${gain < total ? '（已达下一境界修为的1.5倍上限）' : ''}。\n恢复气血${player.hp - oldHp}、真元${player.mp - oldMp}；消耗${cost}灵石。\n当前修为：${player.exp}。`;
+  player.hp = Math.min(attributes.maxHp, player.hp + Math.floor((base + cost) * 20 * speed));
+  player.mp = Math.min(attributes.maxMp, player.mp + Math.floor((base + cost) * 10 * speed));
+  player.trainingAt += base / rate * MINUTE;
+  const hpRecovered = player.hp - oldHp;
+  const mpRecovered = player.mp - oldMp;
+  if (gain === 0 && hpRecovered === 0 && mpRecovered === 0 && cost === 0) return null;
+  recordJourney(player, 'closing', now, { minutes: Math.round(elapsed / MINUTE * 100) / 100,
+    expGain: gain, hpRecovered, mpRecovered });
+  return `修炼结算：修为+${gain}，气血+${hpRecovered}，真元+${mpRecovered}${cost ? `，消耗${cost}灵石` : ''}。`;
 }
 
 function handleProgression(context) {
   const { text, userId, nickname, now, random, store, groupId } = context;
   let player = context.player;
   if (text === '我要修仙') {
-    if (player) throw new GameError('你已踏入仙途，发送“我的修仙信息”查看角色。');
+    if (player) return info(player, now);
     player = context.player = createPlayer(userId, nickname, now, random);
-    return `${player.name}，仙途已开启！\n${info(player, now)}\n发送“新手礼包领取”领资源，“闭关”开始修炼，“修仙帮助”查看全部指令。`;
+    const gift = data.gifts[0];
+    player.money += gift.money;
+    for (const item of gift.items ?? []) addItem(player, String(item.id), item.count);
+    player.giftClaims = 1;
+    player.giftAt = now;
+    return `${player.name}，仙途已开启！首份礼包已到账：${gift.money}灵石、藏宝图×3、悬赏令×3。\n已自动开始修炼。发送“历练”拿首次历练收益；“状态”看成长，“突破”提升境界。`;
   }
   if (!recognizesProgression(text)) return null;
   requirePlayer(player);
@@ -135,41 +185,44 @@ function handleProgression(context) {
     return `消耗200000灵石，重塑灵根：${player.root.name}（${player.root.type}，${player.root.speed}倍）。\n境界、修为和背包保持不变。`;
   }
 
-  if (text === '闭关') {
-    requireIdle(player);
-    player.activity = { kind: 'closing', label: '闭关', startedAt: now, finishCommand: '出关' };
-    const boost = trainingBoost(player);
-    return `已开始闭关${boost > 1 ? `，前期加成×${boost}` : ''}，每分钟修为=${30 * boost}×灵根倍率×境界速度×功法加成。\n发送“出关”结算并疗伤；发送“突破”可结算后直接尝试突破；“灵石出关”可用灵石追加等量修为。`;
+  if (text === '闭关' || text === '出关' || text === '灵石出关') {
+    const receipt = settleTraining(player, now, text === '灵石出关');
+    return `${receipt ?? '当前没有新的修炼收益。'}\n已默认自动修炼，无须反复闭关、出关；发送“状态”或“突破”即可结算。`;
   }
 
-  if (text === '出关' || text === '灵石出关') {
-    return settleClosing(player, now, text === '灵石出关');
-  }
+  if (text === '取消突破' || text === '不用丹') return '普通突破已无需答题，没有等待中的突破；资源未消耗。';
+  if (text === '用丹') return '要消耗一枚渡厄丹保护，请发送“渡厄突破”；普通突破发送“突破”。';
 
 
-  if (text === '直接突破' || text === '渡厄突破') {
-    if (player.activity?.kind === 'rift') throw new GameError('正在秘境探索，请先完成三幕行动、等待结算或终止探索。');
+  if (text === '突破' || text === '直接突破' || text === '渡厄突破') {
+    if (player.activity?.kind === 'rift') throw new GameError('正在深入秘境，发送“秘境查询”续接当前场景，或“秘境探索终止”退出。');
     const next = checkBreakthrough(player, now);
-    const protectedAttempt = text === '渡厄突破';
-    if (protectedAttempt) removeItem(player, '1999');
+    const major = isMajorBreakthrough(player);
     const threshold = breakthroughRate(player);
-    const roll = integer(0, 100, random);
+    const protectedAttempt = text === '渡厄突破' && threshold < 100;
+    if (protectedAttempt) removeItem(player, '1999');
+    const success = threshold === 100 || random() < threshold / 100;
     const baseRate = data.realms[player.realm].rate;
-    player.breakthroughAt = now;
+    if (major) player.breakthroughAt = now;
     player.pillBonus = 0;
-    if (roll < threshold) {
+    let loss = 0;
+    if (success) {
       player.realm++;
       player.breakthroughBonus = 0;
       const attributes = stats(player);
       player.hp = attributes.maxHp;
       player.mp = attributes.maxMp;
-      return `突破成功！境界提升至${next.name}，修为保留${player.exp}，气血真元恢复。\n掷骰：${roll} < ${threshold}，下次突破需等待60分钟。`;
+    } else {
+      loss = protectedAttempt ? 0 : Math.floor(player.exp * integer(1, 10, random) / 100);
+      player.exp -= loss;
+      clampVitals(player);
+      player.breakthroughBonus += Math.max(1, Math.floor(baseRate * 0.5));
     }
-    const loss = protectedAttempt ? 0 : Math.floor(player.exp * integer(1, 10, random) / 100);
-    player.exp -= loss;
-    clampVitals(player);
-    player.breakthroughBonus += Math.max(1, Math.floor(baseRate * 0.5));
-    return `突破失败，${protectedAttempt ? '渡厄丹护持，修为没有损失' : `损失${loss}修为`}。\n掷骰：${roll} ≥ ${threshold}；${probabilityText(player)}\n下次突破需等待60分钟。`;
+    recordJourney(player, 'breakthrough', now, { success, realm: player.realm, expLoss: loss,
+      probability: threshold, protectedAttempt });
+    return success
+      ? `突破成功！已晋升${next.name}，修为${player.exp}，气血真元恢复。${major ? '\n下次大境界突破冷却60分钟，小境界不受影响。' : '\n小境界无需答题、没有冷却。'}\n下一步：历练或状态。`
+      : `突破失败，${protectedAttempt ? '渡厄丹已消耗，修为无损失' : `修为-${loss}`}；当前修为${player.exp}。\n60分钟后可再突破，下次${probabilityText(player)}。`;
   }
 
   const all = store.list(groupId);
@@ -182,4 +235,4 @@ function handleProgression(context) {
   return `${title}（本群）\n${all.slice(0, 10).map((entry, i) => `${i + 1}. ${entry.name} · ${data.realms[entry.realm].name} · ${by === 'money' ? `${entry.money}灵石` : by === 'power' ? `${stats(entry).power}战力` : `${entry.exp}修为`}`).join('\n')}`;
 }
 
-module.exports = { handleProgression, info, checkBreakthrough, settleClosing };
+module.exports = { handleProgression, info, settleTraining, getGuidance, progressionChoices };

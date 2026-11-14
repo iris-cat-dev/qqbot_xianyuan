@@ -4,15 +4,16 @@
 
 ## 功能
 
-- 修炼、闭关、突破、境界与排行榜
+- 自动修炼、无问答突破、境界与排行榜；建号自动领取首份礼包
+- 自由行动历练、修炼异象、连续剧情与适境掉落
 - 背包、装备、功法、商店与玩家交易
-- 悬赏、秘境、邪魔、战斗与积分兑换
-- 灵庄、洞天福地、炼丹、宗门、坊市与拍卖
+- 悬赏到期自动结算、三幕秘境、邪魔、战斗与积分兑换
+- 灵庄、洞天福地、库存炼丹推荐、系统宗门、仙商坊市与拍卖
 - 地图移动、玩家互动、仙缘与交友会
 - 按群隔离玩家、世界、宗门和市场数据
-- 可选宿主模型判定，用于突破问答和秘境行动
+- 可选宿主模型生成历练场景、判定历练与秘境行动
 
-在群聊中发送 `修仙帮助` 可以查看完整指令分类。
+群聊入门指令为 `修仙` → `状态` → `突破` / `历练`。`修仙帮助` 展示入门玩法，`修仙进阶帮助` 展开完整指令。小境界突破必成且无冷却，大境界突破按成功率结算并冷却 60 分钟；闭关、出关指令仍可结算默认修炼收益。
 
 ## 运行要求
 
@@ -57,7 +58,7 @@ async function handleGroupMessage(message) {
 process.once('SIGTERM', () => game.close());
 ```
 
-宿主需要负责 QQ 消息监听、@对象解析和消息发送。`targetId` 只在切磋、赠送、双修等需要目标玩家的指令中传入。
+宿主需要负责 QQ 消息监听、@对象解析和消息发送。`targetId` 只在切磋、赠送、双修等需要目标玩家的指令中传入。若宿主支持按钮，可将返回的 `choices` 显示为操作按钮，点击时原样发送对应 `command`；文字指令同样可用。
 
 ### 事件字段
 
@@ -68,7 +69,9 @@ process.once('SIGTERM', () => game.close());
 | `text` | 是 | 原始指令文本 |
 | `nickname` | 否 | 玩家首次进入时使用的昵称 |
 | `targetId` | 否 | @目标用户的字符串 ID |
-| `answer` | 否 | 突破或秘境问答消息传 `true` |
+| `answer` | 否 | 当前历练、修炼异象或秘境中的自由行动传 `true`；历练也可发送 `历练 行动短句` |
+
+秘境中的 `answer: true` 文本始终按行动处理，即使与指令同名。要执行帮助、查询或退出等指令，请省略 `answer` 或传 `false`。
 
 ### 返回结果
 
@@ -76,30 +79,35 @@ process.once('SIGTERM', () => game.close());
 {
   handled: true,
   message: '返回给玩家的文本',
+  choices: [{ label: '状态', command: '我的状态' }],
   reviewRequest: undefined,
   error: undefined
 }
 ```
 
 - `handled: false`：消息不是游戏指令，宿主可以继续交给其他插件。
+- `choices`：可选的 `{ label, command }` 数组，用于展示当前操作；按钮或历练动作编号以本次返回内容为准。
 - `reviewRequest`：需要宿主模型判定时返回的结构化请求。
 - `error`：模型不可用或返回格式无效时的稳定错误代码。
 
 ## 模型判定
 
-创建实例时可以传入异步 `judge(request)`。引擎会把突破或秘境的结构化判定请求交给该函数；函数必须返回符合 `request.schema` 的 JavaScript 对象，引擎会在结算前校验结果。
+创建实例时可以传入异步 `judge(request)`。引擎会把结构化请求交给该函数；函数必须返回符合 `request.schema` 的 JavaScript 对象，引擎会在结算前校验结果。`request.kind` 为 `adventure`（普通历练或修炼异象）或 `rift`（深入秘境）；历练还区分 `phase: 'scene'` 场景生成和 `phase: 'action'` 行动判定。突破不再调用模型。
 
-`judge` 未配置时，`handleMessage` 会直接返回 `reviewRequest`。宿主完成模型调用后，可以把 `groupId`、`userId`、`kind`、`requestId`、`revision` 和模型返回的 `review` 交给 `resolveReview`。模型调用失败不会扣除玩家资源。
+`judge` 未配置时，`handleMessage` 会直接返回 `reviewRequest`，等待宿主完成模型调用。宿主使用原事件的 `groupId`、`userId`，以及请求中的 `kind`、`requestId`、`revision` 和模型返回的 `review` 调用 `resolveReview`。模型调用失败或格式无效不会结算本轮收益或伤害，可按回复中的指令续接；重复回写不会重复领奖。
 
 ## API
 
 | 方法 | 用途 |
 | --- | --- |
-| `parseInput(event)` | 校验事件并判断是否为游戏指令 |
+| `parseInput(event)` | 校验事件并判断是否为游戏指令；返回 `{ text }` 或 `null`，不结算状态 |
 | `handleCommand(event)` | 同步处理指令；需要模型时返回 `reviewRequest` |
 | `handleMessage(event)` | 处理指令，并在配置 `judge` 时自动完成异步判定 |
-| `resolveReview(event)` | 提交宿主完成的突破或秘境判定 |
+| `resolveReview(event)` | 提交宿主完成的历练或秘境判定 |
 | `getPlayer(groupId, userId)` | 读取玩家当前状态 |
+| `getPlayers(groupId)` | 读取本群全部玩家 |
+| `getGuidance(groupId, userId)` | 读取修炼模式、收益速率、首礼包及突破条件；未建号返回 `null` |
+| `getChoiceState(groupId, userId, targetIds?)` | 返回玩家、本群世界及指定目标玩家的 JSON 状态字符串，供宿主判断操作状态变化 |
 | `close()` | 关闭 SQLite 连接 |
 
 ## 项目结构
@@ -118,8 +126,9 @@ process.once('SIGTERM', () => game.close());
 
 - SQLite 数据库包含群和玩家状态，请按业务数据管理，不要提交到 Git。
 - `.gitignore` 已排除 `.env`、SQLite 数据库、`node_modules` 和系统临时文件。
-- 模型判定请求只包含游戏事实；测试覆盖群 ID、用户 ID 和昵称不进入判定内容。
+- 模型请求包含当前游戏事实与行动；群 ID、用户 ID、昵称不进入判定内容。`getChoiceState` 是宿主状态快照，不应作为模型提示发送。
 - 数据库文件及其 WAL/SHM 文件不允许使用符号链接。
+- 可沿用现有 SQLite 存档：新增玩家与世界字段按需补齐，旧闭关按开始时间结算一次；原有钱包、背包和群数据保留。旧突破问答状态退役，待回写的 `kind: 'breakthrough'` 请求不再接受。
 
 ## 测试
 
@@ -127,7 +136,7 @@ process.once('SIGTERM', () => game.close());
 npm test
 ```
 
-测试覆盖输入边界、修炼突破、战斗、背包、秘境、模型判定、扩展玩法和数据隔离。
+测试覆盖输入边界、自动修炼与突破、自由历练与模型判定、适境掉落、商人坊市、系统宗门、炼丹、存量存档、资产原子性和群数据隔离。
 
 ## 许可证
 

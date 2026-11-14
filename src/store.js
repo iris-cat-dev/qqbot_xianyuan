@@ -6,9 +6,17 @@ const { dirname } = require('node:path');
 
 function parsePlayer(state) {
   const player = JSON.parse(state);
-  player.breakthroughTrial ??= null;
+  delete player.breakthroughTrial;
+  delete player.insightReviews;
   player.riftAdventure ??= null;
-  player.insightReviews ??= [];
+  player.adventure ??= null;
+  player.adventureReadyAt ??= null;
+  player.cultivationEventAt ??= null;
+  player.storyThread ??= null;
+  if (player.adventure) {
+    player.adventure.source ??= 'adventure';
+    player.adventure.cultivationKind ??= null;
+  }
   player.journey ??= [];
   player.journeySequence ??= 0;
   player.bank ??= null;
@@ -41,7 +49,8 @@ function parsePlayer(state) {
 function defaultWorld() {
   return {
     rift: null, riftGeneratedAt: null, bosses: [], bossGeneratedAt: null,
-    market: [], nextListingId: 1, sects: {}, nextSectId: 1, auction: null,
+    market: [], nextListingId: 1, merchantMarketSeeded: false,
+    sects: {}, nextSectId: 1, systemSectsSeeded: false, auction: null,
     romance: null, romancePartners: {}
   };
 }
@@ -54,8 +63,10 @@ function parseWorld(state) {
   world.bossGeneratedAt ??= null;
   world.market ??= [];
   world.nextListingId ??= 1;
+  world.merchantMarketSeeded ??= false;
   world.sects ??= {};
   world.nextSectId ??= 1;
+  world.systemSectsSeeded ??= false;
   world.auction ??= null;
   world.romance ??= null;
   world.romancePartners ??= {};
@@ -118,6 +129,11 @@ function openStore(filename) {
     getWorld(groupId) {
       const row = getWorld.get(groupId);
       return parseWorld(row?.state);
+    },
+    getChoiceState(groupId, userId, targetIds = []) {
+      const states = [get.get(groupId, userId)?.state ?? 'null', getWorld.get(groupId)?.state ?? 'null'];
+      for (const id of targetIds) states.push(get.get(groupId, id)?.state ?? 'null');
+      return `[${states.join(',')}]`;
     },
     saveWorld(groupId, world) {
       putWorld.run(groupId, JSON.stringify(world));

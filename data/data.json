@@ -1846,6 +1846,210 @@
         "2": 1536,
         "6": 1536
       }
+    },
+    "2300": {
+      "name": "凡品养气散",
+      "desc": "江湖阶段可用，恢复气血；以凡品药材炼制。",
+      "type": "丹药",
+      "buff": 0.1,
+      "buff_type": "hp",
+      "all_num": 999999,
+      "rank": 56,
+      "境界": "江湖好手",
+      "mix_need_time": 60,
+      "mix_exp": 5,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 1,
+        "3": 1
+      }
+    },
+    "2310": {
+      "name": "天仙归元丹",
+      "desc": "每次1颗，完全恢复气血和真元。",
+      "type": "丹药",
+      "buff": 0,
+      "buff_type": "all",
+      "all_num": 999999,
+      "rank": 19,
+      "境界": "天仙境初期",
+      "mix_need_time": 60,
+      "mix_exp": 20,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 2048,
+        "3": 2048
+      }
+    },
+    "2311": {
+      "name": "天仙锻锋丸",
+      "desc": "每颗永久增加基础攻击1209680点。",
+      "type": "丹药",
+      "buff": 1209680,
+      "buff_type": "atk_buff",
+      "all_num": 999999,
+      "rank": 19,
+      "境界": "天仙境初期",
+      "mix_need_time": 60,
+      "mix_exp": 20,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 2048,
+        "6": 2048
+      }
+    },
+    "2312": {
+      "name": "天仙凝道丹",
+      "desc": "每颗使下一次突破把握增加10个百分点，服用须匹配境界。",
+      "type": "丹药",
+      "buff": 10,
+      "buff_type": "level_up_rate",
+      "all_num": 999999,
+      "rank": 19,
+      "境界": "天仙境初期",
+      "mix_need_time": 60,
+      "mix_exp": 20,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 3072,
+        "4": 3072
+      }
+    },
+    "2320": {
+      "name": "大罗归元丹",
+      "desc": "每次1颗，完全恢复气血和真元。",
+      "type": "丹药",
+      "buff": 0,
+      "buff_type": "all",
+      "all_num": 999999,
+      "rank": 13,
+      "境界": "大罗境初期",
+      "mix_need_time": 60,
+      "mix_exp": 40,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 4096,
+        "3": 4096
+      }
+    },
+    "2321": {
+      "name": "大罗锻锋丸",
+      "desc": "每颗永久增加基础攻击2419360点。",
+      "type": "丹药",
+      "buff": 2419360,
+      "buff_type": "atk_buff",
+      "all_num": 999999,
+      "rank": 13,
+      "境界": "大罗境初期",
+      "mix_need_time": 60,
+      "mix_exp": 40,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 4096,
+        "6": 4096
+      }
+    },
+    "2322": {
+      "name": "大罗凝道丹",
+      "desc": "每颗使下一次突破把握增加10个百分点，服用须匹配境界。",
+      "type": "丹药",
+      "buff": 10,
+      "buff_type": "level_up_rate",
+      "all_num": 999999,
+      "rank": 13,
+      "境界": "大罗境初期",
+      "mix_need_time": 60,
+      "mix_exp": 40,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 6144,
+        "4": 6144
+      }
+    },
+    "2330": {
+      "name": "准帝归元丹",
+      "desc": "每次1颗，完全恢复气血和真元。",
+      "type": "丹药",
+      "buff": 0,
+      "buff_type": "all",
+      "all_num": 999999,
+      "rank": 7,
+      "境界": "准帝境初期",
+      "mix_need_time": 60,
+      "mix_exp": 60,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 8192,
+        "3": 8192
+      }
+    },
+    "2331": {
+      "name": "准帝锻锋丸",
+      "desc": "每颗永久增加基础攻击4838720点。",
+      "type": "丹药",
+      "buff": 4838720,
+      "buff_type": "atk_buff",
+      "all_num": 999999,
+      "rank": 7,
+      "境界": "准帝境初期",
+      "mix_need_time": 60,
+      "mix_exp": 60,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 8192,
+        "6": 8192
+      }
+    },
+    "2332": {
+      "name": "准帝凝道丹",
+      "desc": "每颗使下一次突破把握增加10个百分点，服用须匹配境界。",
+      "type": "丹药",
+      "buff": 10,
+      "buff_type": "level_up_rate",
+      "all_num": 999999,
+      "rank": 7,
+      "境界": "准帝境初期",
+      "mix_need_time": 60,
+      "mix_exp": 60,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 12288,
+        "4": 12288
+      }
+    },
+    "2340": {
+      "name": "天道之上归元丹",
+      "desc": "每次1颗，完全恢复气血和真元。",
+      "type": "丹药",
+      "buff": 0,
+      "buff_type": "all",
+      "all_num": 999999,
+      "rank": 1,
+      "境界": "天道之上",
+      "mix_need_time": 60,
+      "mix_exp": 80,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 16384,
+        "3": 16384
+      }
+    },
+    "2341": {
+      "name": "天道之上锻锋丸",
+      "desc": "每颗永久增加基础攻击9677440点。",
+      "type": "丹药",
+      "buff": 9677440,
+      "buff_type": "atk_buff",
+      "all_num": 999999,
+      "rank": 1,
+      "境界": "天道之上",
+      "mix_need_time": 60,
+      "mix_exp": 80,
+      "mix_all": 100,
+      "elixir_config": {
+        "2": 16384,
+        "6": 16384
+      }
     }
   },
   "weapons": {
@@ -2148,6 +2352,256 @@
       "type": "装备",
       "desc": "提升48%攻击力。",
       "equipment_type": "法器"
+    },
+    "7101": {
+      "name": "地仙镇岳剑",
+      "atk_buff": 0.52,
+      "crit_buff": 0,
+      "rank": 22,
+      "level": "地仙境初期法器",
+      "type": "装备",
+      "desc": "提升52%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7102": {
+      "name": "地仙流星铃",
+      "atk_buff": 0,
+      "crit_buff": 0.52,
+      "rank": 22,
+      "level": "地仙境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升52%会心率。",
+      "equipment_type": "法器"
+    },
+    "7103": {
+      "name": "地仙两仪尺",
+      "atk_buff": 0.26,
+      "crit_buff": 0.26,
+      "rank": 22,
+      "level": "地仙境初期法器",
+      "type": "装备",
+      "desc": "提升26%攻击力，提升26%会心率。",
+      "equipment_type": "法器"
+    },
+    "7111": {
+      "name": "天仙问道剑",
+      "atk_buff": 0.56,
+      "crit_buff": 0,
+      "rank": 19,
+      "level": "天仙境初期法器",
+      "type": "装备",
+      "desc": "提升56%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7112": {
+      "name": "天仙凌虚铃",
+      "atk_buff": 0,
+      "crit_buff": 0.56,
+      "rank": 19,
+      "level": "天仙境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升56%会心率。",
+      "equipment_type": "法器"
+    },
+    "7113": {
+      "name": "天仙乾元尺",
+      "atk_buff": 0.28,
+      "crit_buff": 0.28,
+      "rank": 19,
+      "level": "天仙境初期法器",
+      "type": "装备",
+      "desc": "提升28%攻击力，提升28%会心率。",
+      "equipment_type": "法器"
+    },
+    "7121": {
+      "name": "太乙破虚剑",
+      "atk_buff": 0.6,
+      "crit_buff": 0,
+      "rank": 16,
+      "level": "太乙境初期法器",
+      "type": "装备",
+      "desc": "提升60%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7122": {
+      "name": "太乙星河铃",
+      "atk_buff": 0,
+      "crit_buff": 0.6,
+      "rank": 16,
+      "level": "太乙境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升60%会心率。",
+      "equipment_type": "法器"
+    },
+    "7123": {
+      "name": "太乙玄黄尺",
+      "atk_buff": 0.3,
+      "crit_buff": 0.3,
+      "rank": 16,
+      "level": "太乙境初期法器",
+      "type": "装备",
+      "desc": "提升30%攻击力，提升30%会心率。",
+      "equipment_type": "法器"
+    },
+    "7131": {
+      "name": "大罗天衡剑",
+      "atk_buff": 0.64,
+      "crit_buff": 0,
+      "rank": 13,
+      "level": "大罗境初期法器",
+      "type": "装备",
+      "desc": "提升64%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7132": {
+      "name": "大罗九霄铃",
+      "atk_buff": 0,
+      "crit_buff": 0.64,
+      "rank": 13,
+      "level": "大罗境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升64%会心率。",
+      "equipment_type": "法器"
+    },
+    "7133": {
+      "name": "大罗山海尺",
+      "atk_buff": 0.32,
+      "crit_buff": 0.32,
+      "rank": 13,
+      "level": "大罗境初期法器",
+      "type": "装备",
+      "desc": "提升32%攻击力，提升32%会心率。",
+      "equipment_type": "法器"
+    },
+    "7141": {
+      "name": "仙王镇世剑",
+      "atk_buff": 0.68,
+      "crit_buff": 0,
+      "rank": 10,
+      "level": "仙王境初期法器",
+      "type": "装备",
+      "desc": "提升68%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7142": {
+      "name": "仙王万象铃",
+      "atk_buff": 0,
+      "crit_buff": 0.68,
+      "rank": 10,
+      "level": "仙王境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升68%会心率。",
+      "equipment_type": "法器"
+    },
+    "7143": {
+      "name": "仙王混元尺",
+      "atk_buff": 0.34,
+      "crit_buff": 0.34,
+      "rank": 10,
+      "level": "仙王境初期法器",
+      "type": "装备",
+      "desc": "提升34%攻击力，提升34%会心率。",
+      "equipment_type": "法器"
+    },
+    "7151": {
+      "name": "准帝开天剑",
+      "atk_buff": 0.72,
+      "crit_buff": 0,
+      "rank": 7,
+      "level": "准帝境初期法器",
+      "type": "装备",
+      "desc": "提升72%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7152": {
+      "name": "准帝鸿蒙铃",
+      "atk_buff": 0,
+      "crit_buff": 0.72,
+      "rank": 7,
+      "level": "准帝境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升72%会心率。",
+      "equipment_type": "法器"
+    },
+    "7153": {
+      "name": "准帝太初尺",
+      "atk_buff": 0.36,
+      "crit_buff": 0.36,
+      "rank": 7,
+      "level": "准帝境初期法器",
+      "type": "装备",
+      "desc": "提升36%攻击力，提升36%会心率。",
+      "equipment_type": "法器"
+    },
+    "7161": {
+      "name": "仙帝归一剑",
+      "atk_buff": 0.76,
+      "crit_buff": 0,
+      "rank": 4,
+      "level": "仙帝境初期法器",
+      "type": "装备",
+      "desc": "提升76%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7162": {
+      "name": "仙帝无极铃",
+      "atk_buff": 0,
+      "crit_buff": 0.76,
+      "rank": 4,
+      "level": "仙帝境初期法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升76%会心率。",
+      "equipment_type": "法器"
+    },
+    "7163": {
+      "name": "仙帝道源尺",
+      "atk_buff": 0.38,
+      "crit_buff": 0.38,
+      "rank": 4,
+      "level": "仙帝境初期法器",
+      "type": "装备",
+      "desc": "提升38%攻击力，提升38%会心率。",
+      "equipment_type": "法器"
+    },
+    "7171": {
+      "name": "天道玄元剑",
+      "atk_buff": 0.8,
+      "crit_buff": 0,
+      "rank": 1,
+      "level": "天道之上法器",
+      "type": "装备",
+      "desc": "提升80%攻击力，提升0%会心率。",
+      "equipment_type": "法器"
+    },
+    "7172": {
+      "name": "天道寂照铃",
+      "atk_buff": 0,
+      "crit_buff": 0.8,
+      "rank": 1,
+      "level": "天道之上法器",
+      "type": "装备",
+      "desc": "提升0%攻击力，提升80%会心率。",
+      "equipment_type": "法器"
+    },
+    "7173": {
+      "name": "天道乾坤尺",
+      "atk_buff": 0.4,
+      "crit_buff": 0.4,
+      "rank": 1,
+      "level": "天道之上法器",
+      "type": "装备",
+      "desc": "提升40%攻击力，提升40%会心率。",
+      "equipment_type": "法器"
+    },
+    "7990": {
+      "name": "山行铁剑",
+      "atk_buff": 0.04,
+      "crit_buff": 0,
+      "rank": 56,
+      "level": "凡品法器·江湖",
+      "type": "装备",
+      "desc": "提升4%攻击力。",
+      "equipment_type": "法器"
     }
   },
   "armor": {
@@ -2239,6 +2693,96 @@
       "level": "上品仙器",
       "type": "装备",
       "desc": "上品仙器, 提升26%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6101": {
+      "name": "玄仙云纹袍",
+      "def_buff": 0.28,
+      "rank": 25,
+      "level": "玄仙境初期防具",
+      "type": "装备",
+      "desc": "提升28%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6111": {
+      "name": "地仙镇岳甲",
+      "def_buff": 0.3,
+      "rank": 22,
+      "level": "地仙境初期防具",
+      "type": "装备",
+      "desc": "提升30%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6121": {
+      "name": "天仙清虚袍",
+      "def_buff": 0.32,
+      "rank": 19,
+      "level": "天仙境初期防具",
+      "type": "装备",
+      "desc": "提升32%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6131": {
+      "name": "太乙星河甲",
+      "def_buff": 0.34,
+      "rank": 16,
+      "level": "太乙境初期防具",
+      "type": "装备",
+      "desc": "提升34%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6141": {
+      "name": "大罗九霄袍",
+      "def_buff": 0.36,
+      "rank": 13,
+      "level": "大罗境初期防具",
+      "type": "装备",
+      "desc": "提升36%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6151": {
+      "name": "仙王玄黄甲",
+      "def_buff": 0.38,
+      "rank": 10,
+      "level": "仙王境初期防具",
+      "type": "装备",
+      "desc": "提升38%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6161": {
+      "name": "准帝鸿蒙袍",
+      "def_buff": 0.4,
+      "rank": 7,
+      "level": "准帝境初期防具",
+      "type": "装备",
+      "desc": "提升40%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6171": {
+      "name": "仙帝归一甲",
+      "def_buff": 0.42,
+      "rank": 4,
+      "level": "仙帝境初期防具",
+      "type": "装备",
+      "desc": "提升42%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6181": {
+      "name": "天道无极袍",
+      "def_buff": 0.44,
+      "rank": 1,
+      "level": "天道之上防具",
+      "type": "装备",
+      "desc": "提升44%减伤率。",
+      "equipment_type": "护具"
+    },
+    "6990": {
+      "name": "山行布袍",
+      "def_buff": 0.04,
+      "rank": 56,
+      "level": "凡品防具·江湖",
+      "type": "装备",
+      "desc": "提升4%减伤率。",
       "equipment_type": "护具"
     }
   },

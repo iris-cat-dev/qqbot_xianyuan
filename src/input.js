@@ -1,12 +1,13 @@
 'use strict';
 
 const { items } = require('./rules');
+const { recognizesAdventure } = require('./adventure');
 
 const ITEM_NAMES = [...items.values()].map(item => item.name);
 const SLOT_NAMES = new Set(['法器', '武器', '防具', '护具', '防具装备', '功法', '主功法', '神通']);
 
 function recognizesProgression(text) {
-  return /^(?:我要修仙|我的修仙信息|我的状态|修仙签到|新手礼包领取|领取新手礼包|重入仙途|闭关|出关|灵石出关|直接突破|渡厄突破|我的突破概率|排行榜|修仙排行榜|灵石排行榜|战力排行榜)$/u.test(text)
+  return /^(?:修仙|状态|我要修仙|我的修仙信息|我的状态|修仙签到|新手礼包领取|领取新手礼包|重入仙途|闭关|出关|灵石出关|突破|直接突破|渡厄突破|取消突破|用丹|不用丹|我的突破概率|排行榜|修仙排行榜|灵石排行榜|战力排行榜)$/u.test(text)
     || /^改名(?:\s|$)/u.test(text);
 }
 
@@ -37,7 +38,7 @@ function matchInventory(text) {
 }
 
 function recognizesEncounters(text) {
-  return /^(?:秘境查询|秘境探索|秘境结算|秘境探索终止|邪魔查询|我的积分|积分查询)$/u.test(text)
+  return /^(?:深入探索|秘境查询|秘境探索|秘境结算|秘境探索终止|邪魔查询|我的积分|积分查询)$/u.test(text)
     || text.startsWith('讨伐邪魔') || text.startsWith('积分兑换') || /^切磋(?:\s|@|$)/u.test(text);
 }
 function recognizesBank(text) {
@@ -52,7 +53,7 @@ function recognizesEstate(text) {
 
 function recognizesAlchemy(text) {
   return /^(?:炼丹|炼丹帮助|炼丹配方帮助|我的炼丹信息|升级收取等级|升级丹药控火|炼丹考核开始)$/u.test(text)
-    || /^配方(?:\s|主药|$)/u.test(text) || /^炼丹考核解答(?:\s|$)/u.test(text);
+    || /^炼丹\s+\S+$/u.test(text) || /^配方(?:\s|主药|$)/u.test(text) || /^炼丹考核解答(?:\s|$)/u.test(text);
 }
 
 function recognizesSocial(text) {
@@ -80,11 +81,11 @@ function recognizesRomance(text) {
 
 
 function recognizesCommand(text) {
-  return text === '修仙帮助' || recognizesProgression(text) || recognizesMission(text)
+  return text === '修仙帮助' || text === '修仙进阶帮助' || recognizesAdventure(text) || recognizesProgression(text) || recognizesMission(text)
     || matchInventory(text) !== null || recognizesEncounters(text) || recognizesBank(text)
     || recognizesEstate(text) || recognizesAlchemy(text) || recognizesSocial(text)
     || recognizesSect(text) || recognizesAuction(text) || recognizesMap(text)
-    || recognizesRomance(text) || /^(?:突破|取消突破|用丹|不用丹)$/u.test(text);
+    || recognizesRomance(text);
 }
 
 module.exports = {

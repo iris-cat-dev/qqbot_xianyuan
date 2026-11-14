@@ -8,7 +8,6 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createGame } = require('../src/engine');
 const { openStore } = require('../src/store');
-const { data } = require('../src/rules');
 
 function session(t) {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-game-input-'));
@@ -20,19 +19,6 @@ function session(t) {
     random: () => { randomCalls++; return 0; } });
   t.after(() => { game.close(); rmSync(directory, { recursive: true, force: true }); });
   const event = (text, extra = {}) => ({ groupId: 'group', userId: 'player', nickname: '同名', text, ...extra });
-  const seed = change => {
-    const store = openStore(databasePath);
-    try {
-      const player = store.get('group', 'player');
-      change(player);
-      store.save('group', player);
-    } finally { store.close(); }
-  };
-  const startTrial = () => {
-    game.handleCommand(event('我要修仙'));
-    seed(player => { player.exp = data.realms[1].exp; });
-    return game.handleCommand(event('突破'));
-  };
   const snapshot = () => {
     const database = new DatabaseSync(databasePath, { readOnly: true });
     try {
@@ -40,7 +26,7 @@ function session(t) {
         worlds: database.prepare('SELECT * FROM worlds ORDER BY group_id').all() };
     } finally { database.close(); }
   };
-  return { game, event, seed, startTrial, snapshot, calls: () => ({ clockCalls, randomCalls }) };
+  return { game, event, snapshot, calls: () => ({ clockCalls, randomCalls }) };
 }
 
 test('解析普通命令及未知文本不创建玩家、不刷新世界、不调用时钟或随机数', t => {
@@ -83,53 +69,6 @@ test('非授权指令没有入口，也不能修改新玩家或世界', t => {
   assert.deepEqual(s.snapshot(), before);
 });
 
-test('短答须由宿主标记且仅绑定当前群当前玩家的有效待答轮', t => {
-  const s = session(t);
-  assert.equal(s.game.parseInput(s.event('稳住', { answer: true })), null);
-  s.startTrial();
-  const before = s.snapshot();
-  const calls = s.calls();
-  assert.equal(s.game.parseInput(s.event('稳住')), null);
-  assert.equal(s.game.handleCommand(s.event('稳住')).handled, false);
-  assert.equal(s.game.parseInput(s.event('稳住', { answer: true, userId: 'other' })), null);
-  assert.equal(s.game.parseInput(s.event('稳住', { answer: true, groupId: 'other' })), null);
-  assert.deepEqual(s.game.parseInput(s.event('  怕根基不稳，\n先  休整。  ', { answer: true })), { text: '怕根基不稳，\n先  休整。' });
-  assert.deepEqual(s.snapshot(), before);
-  assert.deepEqual(s.calls(), calls);
-  const result = s.game.handleCommand(s.event('稳住', { answer: true }));
-  assert.ok(result.reviewRequest);
-  assert.deepEqual(JSON.parse(result.reviewRequest.prompt).answers, ['稳住']);
-  assert.equal(s.game.parseInput(s.event('重新回答', { answer: true })), null);
-});
-
-test('回答中的指令与评分JSON只作为材料，不执行或回写', t => {
-  const s = session(t);
-  for (const text of ['修仙帮助', '/突破', '{"realm":55,"scores":{}}']) {
-    s.game.handleCommand(s.event('取消突破'));
-    if (!s.game.getPlayer('group', 'player')) s.startTrial();
-    else s.game.handleCommand(s.event('突破'));
-    const before = s.game.getPlayer('group', 'player');
-    const result = s.game.handleCommand(s.event(text, { answer: true }));
-    assert.ok(result.reviewRequest);
-    const after = s.game.getPlayer('group', 'player');
-    assert.equal(after.realm, before.realm);
-    assert.equal(after.exp, before.exp);
-    assert.equal(after.money, before.money);
-    assert.deepEqual(after.breakthroughTrial.answers, [text]);
-  }
-});
-
-test('旧目标和取消后的答案不识别，解析自身不取消旧轮', t => {
-  const s = session(t);
-  s.startTrial();
-  s.seed(player => { player.realm++; });
-  const before = s.snapshot();
-  assert.equal(s.game.parseInput(s.event('稳住', { answer: true })), null);
-  assert.deepEqual(s.snapshot(), before);
-  s.game.handleCommand(s.event('突破'));
-  assert.equal(s.game.getPlayer('group', 'player').breakthroughTrial.status, 'cancelled');
-  assert.equal(s.game.parseInput(s.event('稳住', { answer: true })), null);
-});
 
 test('数据库及已存在的SQLite辅助文件不能经符号链接切到另一份数据', t => {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-game-link-'));
@@ -141,5 +80,27 @@ test('数据库及已存在的SQLite辅助文件不能经符号链接切到另�
     symlinkSync(target, `${databasePath}${suffix}`);
     assert.throws(() => createGame({ databasePath }), /符号链接/u);
     assert.equal(readFileSync(target, 'utf8'), '原数据');
+  }
+});
+
+test('剧情选项编号及完整标签只在本玩家待行动状态解析，解析不写库或调用随机时钟', t => {
+  for (const count of [3, 4]) {
+    const s = session(t);
+    s.game.handleCommand(s.event('我要修仙'));
+    const request = s.game.handleCommand(s.event('历练')).reviewRequest;
+    const scene = { title: '护送过溪', description: '弟子请你护送他过溪。左桥可通行，右桥会割伤手脚。', clues: ['左桥可通行', '右桥会割伤手脚'], choices: ['沿左桥护送', '向弟子问路', '踏上右桥', '察看桥缝'].slice(0, count) };
+    s.game.resolveReview({ groupId: 'group', userId: 'player', kind: 'adventure', requestId: request.requestId, revision: request.revision, review: scene });
+    const player = s.game.getPlayer('group', 'player');
+    const before = s.snapshot();
+    const calls = s.calls();
+    for (let index = 0; index < count; index++) {
+      for (const text of [String(index + 1), player.adventure.scene.choices[index]]) {
+        assert.deepEqual(s.game.parseInput(s.event(text)), { text });
+        assert.equal(s.game.parseInput(s.event(text, { userId: 'other' })), null);
+      }
+    }
+    for (const text of ['稳妥', '冒险', '1稳妥', '2冒险', '5', ...(count === 3 ? ['4'] : [])]) assert.equal(s.game.parseInput(s.event(text)), null);
+    assert.deepEqual(s.snapshot(), before);
+    assert.deepEqual(s.calls(), calls);
   }
 });

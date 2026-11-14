@@ -7,205 +7,97 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createGame } = require('../src/engine');
 const { openStore } = require('../src/store');
-const { data, stats, MINUTE } = require('../src/rules');
-const { buildBreakthroughFacts } = require('../src/journey');
+const { MINUTE, stats } = require('../src/rules');
 
-const ANSWER = '我修为够了，盲冲会耗气，先稳住气息再凝气。';
-function review() {
-  return {
-    scores: {
-      experience: { value: 2, quote: '修为够了', factIds: ['state'] },
-      problem: { value: 2, quote: '盲冲', },
-      reason: { value: 2, quote: '盲冲会耗气' },
-      change: { value: 2, quote: '先稳住气息再凝气' }
-    },
-    feedback: '能说明问题、原因与调整。', followUp: null
-  };
-}
-function resources(player) {
-  const { realm, exp, hp, mp, money, inventory, breakthroughAt, breakthroughBonus, pillBonus } = player;
-  return { realm, exp, hp, mp, money, inventory, breakthroughAt, breakthroughBonus, pillBonus };
-}
-function session(t, judge) {
+function session(t) {
   const directory = mkdtempSync(join(tmpdir(), 'xiuxian-host-'));
   const databasePath = join(directory, 'game.sqlite');
   let now = Date.parse('2026-11-13T01:00:00Z');
-  let draws = 0;
-  const game = createGame({ databasePath, now: () => now, random: () => { draws++; return 0; }, judge });
-  const event = (text, answer = text === ANSWER) => ({ groupId: 'host-group-secret', userId: 'host-user-secret', nickname: '私密道号', text, answer });
-  const player = () => game.getPlayer(event('').groupId, event('').userId);
+  const game = createGame({ databasePath, now: () => now, random: () => 0.999999 });
+  const event = text => ({ groupId: 'group', userId: 'player', nickname: '玩家', text });
+  game.handleCommand(event('修仙'));
+  const player = () => game.getPlayer('group', 'player');
   const seed = change => {
     const store = openStore(databasePath);
-    try {
-      const p = store.get(event('').groupId, event('').userId);
-      change(p);
-      store.save(event('').groupId, p);
-    } finally { store.close(); }
+    try { const p = store.get('group', 'player'); change(p); store.save('group', p); }
+    finally { store.close(); }
   };
-  game.handleCommand(event('我要修仙'));
-  seed(p => {
-    p.exp = data.realms[1].exp;
-    p.hp = stats(p).maxHp;
-    p.mp = stats(p).maxMp;
-  });
   t.after(() => { game.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { game, event, player, seed, directory, databasePath, advance: minutes => { now += minutes * MINUTE; }, draws: () => draws };
+  return { game, event, player, seed, databasePath, now: () => now, advance: minutes => { now += minutes * MINUTE; } };
 }
 
-test('异步宿主单次判定不占写事务，并重新读取并发修改后只结算一次', async t => {
-  let release;
-  let started;
-  let calls = 0;
-  const ready = new Promise(resolve => { started = resolve; });
-  const waiting = new Promise(resolve => { release = resolve; });
-  const s = session(t, async () => {
-    calls++;
-    const probe = openStore(s.databasePath);
-    try {
-      probe.transaction(() => {
-        const p = probe.get(s.event('').groupId, s.event('').userId);
-        assert.equal(p.breakthroughTrial.status, 'judging');
-        p.money += 7;
-        probe.save(s.event('').groupId, p);
-      });
-    } finally { probe.close(); }
-    started();
-    await waiting;
-    return review();
-  });
-  const before = s.player();
-  await s.game.handleMessage(s.event('突破'));
-  const draws = s.draws();
-  const first = s.game.handleMessage(s.event(ANSWER));
-  await ready;
-  const second = s.game.handleMessage(s.event('突破'));
-  release();
-  const [a, b] = await Promise.all([first, second]);
-  assert.deepEqual(a, b);
-  assert.equal(calls, 1);
-  assert.equal(s.draws(), draws + 1);
-  assert.equal(s.player().realm, before.realm + 1);
-  assert.equal(s.player().money, before.money + 7);
-});
-
-test('模型异常与非法结果不扣资源，恢复后复用原答案完成判定', async t => {
-  let mode = 'offline';
-  let calls = 0;
-  const s = session(t, async () => {
-    calls++;
-    if (mode === 'offline') throw new Error('service unavailable');
-    const result = review();
-    if (mode === 'invalid') result.scores.reason.value = 99;
-    return result;
-  });
-  await s.game.handleMessage(s.event('突破'));
-  const before = resources(s.player());
-  const failed = await s.game.handleMessage(s.event(ANSWER));
-  assert.equal(failed.error, 'judge_failed');
-  assert.deepEqual(resources(s.player()), before);
-  const { id, revision, answers } = s.player().breakthroughTrial;
-  mode = 'invalid';
-  const invalid = await s.game.handleMessage(s.event('突破'));
-  assert.equal(invalid.error, 'invalid_review');
-  assert.deepEqual(resources(s.player()), before);
-  assert.equal(s.player().breakthroughTrial.id, id);
-  assert.equal(s.player().breakthroughTrial.revision, revision);
-  assert.deepEqual(s.player().breakthroughTrial.answers, answers);
-  mode = 'online';
-  await s.game.handleMessage(s.event('突破'));
-  assert.equal(calls, 3);
-  assert.equal(s.player().realm, before.realm + 1);
-});
-
-test('未配置判定器时返回可恢复模型请求，不伪造评分', async t => {
+test('旧待评分存档恢复普通突破，不损钱包背包并持久化晋升', async t => {
   const s = session(t);
-  await s.game.handleMessage(s.event('突破'));
-  const before = resources(s.player());
-  const result = await s.game.handleMessage(s.event(ANSWER));
-  assert.equal(s.player().breakthroughTrial.status, 'judging');
-  assert.equal(s.player().breakthroughTrial.review, null);
-  assert.deepEqual(resources(s.player()), before);
-  assert.equal(result.reviewRequest.requestId, s.player().breakthroughTrial.id);
+  s.seed(p => {
+    p.exp = 1500; p.hp = 100; p.mp = 50; p.money = 1074;
+    p.inventory['1999'] = 2;
+    p.breakthroughTrial = { status: 'judging', receipts: [], fromRealm: 0 };
+    p.insightReviews = [{ review: 'old' }];
+    delete p.trainingAt;
+  });
+  const result = await s.game.handleMessage(s.event('突破'));
+  assert.equal(result.reviewRequest, undefined);
+  const p = s.player();
+  assert.equal(p.realm, 1);
+  assert.equal(p.exp, 1500);
+  assert.equal(p.money, 1074);
+  assert.equal(p.inventory['1999'], 2);
+  assert.equal(p.hp, stats(p).maxHp);
+  assert.equal(p.mp, stats(p).maxMp);
+  assert.equal(Object.hasOwn(p, 'breakthroughTrial'), false);
+  const rebuilt = createGame({ databasePath: s.databasePath, now: s.now });
+  try { assert.equal(rebuilt.getPlayer('group', 'player').realm, 1); }
+  finally { rebuilt.close(); }
+});
+
+test('旧闭关时间只结算一次，修为增长后按新上限疗伤', t => {
+  const s = session(t);
+  s.seed(p => {
+    p.root.speed = 1; p.hp = 100; p.mp = 50;
+    delete p.trainingAt;
+    p.activity = { kind: 'closing', label: '闭关', startedAt: s.now() - 1353.96 * MINUTE, finishCommand: '出关' };
+  });
+  s.game.handleCommand(s.event('状态'));
+  const p = s.player();
+  assert.equal(p.exp, 1500);
+  assert.equal(p.hp, 1500);
+  assert.equal(p.mp, 750);
+  assert.equal(p.activity, null);
+  const again = s.game.handleCommand(s.event('状态'));
+  assert.equal(again.handled, true);
+  assert.deepEqual(s.player(), p);
+});
+
+test('碎片化查询与一次查询获得相同修炼收益，不重复领取或花灵石', t => {
+  const s = session(t);
+  s.seed(p => { p.root.speed = 1; });
+  const startMoney = s.player().money;
+  for (let i = 0; i < 20; i++) { s.advance(0.001); s.game.handleCommand(s.event('状态')); }
+  assert.equal(s.player().exp, 102);
+  assert.equal(s.player().money, startMoney);
+  const p = s.player();
+  s.game.handleCommand(s.event('状态'));
+  assert.deepEqual(s.player(), p);
+});
+
+test('尚未结束的悬赏不与默认修炼重叠领取', t => {
+  const s = session(t);
+  s.seed(p => { p.activity = { kind: 'mission', label: '悬赏任务', startedAt: s.now(), readyAt: s.now() + 60 * MINUTE, finishCommand: '悬赏令结算', task: { minutes: 60 } }; });
+  s.advance(1);
+  s.game.handleCommand(s.event('状态'));
+  assert.equal(s.player().exp, 100);
+  assert.equal(s.player().activity.kind, 'mission');
 });
 
 test('不存在账号的模型回写不创建账号，也不修改其他玩家', t => {
   const s = session(t);
+  const request = s.game.handleCommand(s.event('历练')).reviewRequest;
   const before = s.player();
-  const result = s.game.resolveReview({ groupId: s.event('').groupId,
-    userId: 'missing-user', kind: 'breakthrough', requestId: 'missing-trial', revision: 1, review: review() });
+  const result = s.game.resolveReview({ groupId: 'group', userId: 'missing-user',
+    kind: request.kind, requestId: request.requestId, revision: request.revision,
+    review: { title: '护送过溪', description: '弟子请你护送他过溪。左桥可通行，右桥会割伤手脚。',
+      clues: ['左桥可通行', '右桥会割伤手脚'], choices: ['沿左桥护送', '向弟子问路', '踏上右桥'] } });
   assert.equal(result.handled, false);
-  assert.equal(s.game.getPlayer(s.event('').groupId, 'missing-user'), null);
+  assert.equal(s.game.getPlayer('group', 'missing-user'), null);
   assert.deepEqual(s.player(), before);
-});
-
-test('选项式短答只作为答题文本，不能触发帮助或判定文件读取', t => {
-  const s = session(t);
-  const before = resources(s.player());
-  for (const text of ['--help', '--review', '--db']) {
-    s.game.handleCommand(s.event('取消突破'));
-    s.game.handleCommand(s.event('突破'));
-    const output = s.game.handleCommand(s.event(text, true));
-    assert.equal(s.player().breakthroughTrial.status, 'judging');
-    assert.deepEqual(s.player().breakthroughTrial.answers, [text]);
-    assert.equal(output.reviewRequest.requestId, s.player().breakthroughTrial.id);
-    assert.deepEqual(resources(s.player()), before);
-  }
-});
-
-test('重建引擎提问、取请求、受信任回写及重复回写只突破一级', t => {
-  const s = session(t);
-  const invoke = callback => {
-    const game = createGame({ databasePath: s.databasePath, now: () => Date.parse('2026-11-13T01:00:00Z'), random: () => 0 });
-    try { return callback(game); } finally { game.close(); }
-  };
-  const before = s.player();
-  invoke(game => game.handleCommand(s.event('突破')));
-  const { reviewRequest } = invoke(game => game.handleCommand(s.event(ANSWER)));
-  const event = { groupId: s.event('').groupId, userId: s.event('').userId,
-    kind: reviewRequest.kind, requestId: reviewRequest.requestId, revision: reviewRequest.revision, review: review() };
-  const settled = invoke(game => game.resolveReview(event));
-  assert.equal(s.player().realm, before.realm + 1);
-  const after = s.player();
-  assert.deepEqual(invoke(game => game.resolveReview(event)), settled);
-  assert.deepEqual(s.player(), after);
-});
-
-test('旧存档保留资产，实际闭关经历有界、持久且不含玩家身份', t => {
-  const s = session(t);
-  s.seed(p => {
-    delete p.breakthroughTrial;
-    delete p.insightReviews;
-    delete p.riftAdventure;
-    delete p.journey;
-    delete p.journeySequence;
-    p.exp = 100;
-    p.money = 19777;
-    p.inventory['1999'] = 2;
-    p.root.speed = 1;
-  });
-  assert.equal(s.player().riftAdventure, null);
-  assert.equal(s.player().money, 19777);
-  assert.equal(s.player().inventory['1999'], 2);
-  const gains = [];
-  for (let i = 0; i < 16; i++) {
-    const beforeExp = s.player().exp;
-    s.game.handleCommand(s.event('闭关'));
-    s.advance(1);
-    s.game.handleCommand(s.event('出关'));
-    gains.push(s.player().exp - beforeExp);
-  }
-  const p = s.player();
-  assert.equal(p.journey.length, 8);
-  assert.equal(p.journeySequence, 16);
-  assert.deepEqual(p.journey.map(entry => entry.id), Array.from({ length: 8 }, (_, i) => `journey-${i + 9}`));
-  const store = openStore(s.databasePath);
-  try { assert.deepEqual(store.get(s.event('').groupId, s.event('').userId).journey, p.journey); }
-  finally { store.close(); }
-  const facts = buildBreakthroughFacts(p);
-  assert.equal(facts.length, 9);
-  assert.ok(facts.slice(1).every(fact => fact.type === 'closing'));
-  assert.deepEqual(facts.slice(1).map(fact => fact.expGain), gains.slice(-8));
-  const serialized = JSON.stringify(facts);
-  for (const identity of ['host-group-secret', 'host-user-secret', '私密道号']) assert.equal(serialized.includes(identity), false);
-  assert.equal(p.inventory['1999'], 2);
 });

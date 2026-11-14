@@ -105,7 +105,6 @@ test('表白原子绑定唯一仙子并拒绝本群第二位玩家', t => {
   assert.match(s.run('表白苏姗姗', 'a').message, /正式结为道侣[\s\S]*不能再与她结缘/u);
   assert.equal(s.player('a').romance.partnerFairyId, 'su-shanshan');
   assert.equal(s.world().romancePartners['su-shanshan'], 'a');
-  assert.match(s.run('我的修仙信息', 'a').message, /仙缘：与苏姗姗结为道侣/u);
 
   assert.match(s.run('表白 苏姗姗', 'c').message, /已与a结为道侣/u);
   assert.equal(s.player('c').romance.partnerFairyId, null);

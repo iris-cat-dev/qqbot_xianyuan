@@ -101,9 +101,18 @@ function clampVitals(player) {
   player.mp = Math.min(player.mp, attributes.maxMp);
 }
 
-function addExp(player, amount) {
+function expCap(player) {
   const next = data.realms[player.realm + 1];
-  const gain = next ? Math.min(amount, Math.max(0, Math.floor(next.exp * 1.5) - player.exp)) : amount;
+  return next ? Math.floor(next.exp * 1.5) : null;
+}
+
+function previewExp(player, amount) {
+  const cap = expCap(player);
+  return cap === null ? amount : Math.min(amount, Math.max(0, cap - player.exp));
+}
+
+function addExp(player, amount) {
+  const gain = previewExp(player, amount);
   player.exp += gain;
   return gain;
 }
@@ -139,6 +148,9 @@ function requirePlayer(player) {
 
 function requireIdle(player) {
   if (player.activity) throw new GameError(`当前正在${player.activity.label}，请先${player.activity.finishCommand}。`);
+  if (player.adventure?.source !== 'cultivation' && ['generating', 'awaiting', 'judging'].includes(player.adventure?.status)) {
+    throw new GameError('此番历练尚未收束，先发送“历练”续上或“取消历练”离开。');
+  }
 }
 
 function requireHealthy(player) {
@@ -154,8 +166,14 @@ function remaining(until, now) {
   return Math.max(0, Math.ceil((until - now) / MINUTE));
 }
 
+function isMajorBreakthrough(player) {
+  const next = data.realms[player.realm + 1];
+  return player.realm > 0 && !!next && realmFamily(player) !== next.name.replace(/(?:初期|中期|圆满)$/u, '');
+}
+
 function breakthroughRate(player) {
-  return data.realms[player.realm].rate + Math.floor(player.breakthroughBonus + player.pillBonus);
+  return isMajorBreakthrough(player)
+    ? Math.min(100, data.realms[player.realm].rate + Math.floor(player.breakthroughBonus + player.pillBonus)) : 100;
 }
 
 // 前期时间压缩：只加快闭关修为，不影响战斗、悬赏、秘境等其他收益。
@@ -176,8 +194,8 @@ function playerRank(player) {
 
 module.exports = {
   data, items, GameError, MINUTE, positiveInteger, safeAdd, safeMultiply,
-  integer, pick, dayKey, refreshDaily, drawRoot, stats, clampVitals, addExp,
+  integer, pick, dayKey, refreshDaily, drawRoot, stats, clampVitals, addExp, expCap, previewExp,
   addItem, removeItem, findItem, parseItemCount, requirePlayer, requireIdle,
-  requireHealthy, spend, remaining, breakthroughRate, trainingBoost,
+  requireHealthy, spend, remaining, breakthroughRate, isMajorBreakthrough, trainingBoost,
   realmFamily, playerRank
 };

@@ -42,18 +42,18 @@ test('签到以北京时间跨日、按境界发放且同ID不同群独立', t =
   const s = session(t, '2026-11-12T23:59:00Z');
   s.run('我要修仙');
   s.run('修仙签到');
-  assert.equal(s.player().money, 500);
+  assert.equal(s.player().money, 20500);
   s.advance(2);
   s.run('修仙签到');
-  assert.equal(s.player().money, 500);
+  assert.equal(s.player().money, 20500);
   s.setTime('2026-11-13T16:00:00Z');
   s.run('修仙签到');
-  assert.equal(s.player().money, 1000);
+  assert.equal(s.player().money, 21000);
   s.run('我要修仙', 'a', 'other');
-  assert.equal(s.player('a', 'other').money, 0);
+  assert.equal(s.player('a', 'other').money, 20000);
   s.seed(player => { player.realm = 6; player.exp = data.realms[6].exp; }, 'a', 'other');
   s.run('修仙签到', 'a', 'other');
-  assert.equal(s.player('a', 'other').money, 3500);
+  assert.equal(s.player('a', 'other').money, 23500);
 });
 
 test('跨午夜悬赏保留进行中快照，奖励只能结算一次', t => {
@@ -71,31 +71,17 @@ test('跨午夜悬赏保留进行中快照，奖励只能结算一次', t => {
   assert.deepEqual(s.player(), settled);
 });
 
-test('突破首问不耗资源，快捷保护失败耗一丹不损修为，冷却拒绝不再耗丹', t => {
+test('大境界保护失败只耗一丹，冷却拒绝不再耗丹', t => {
   const s = session(t);
   s.run('我要修仙');
-  s.seed(p => { p.inventory['1999'] = 2; });
-  s.setRandom(0);
-  s.run('闭关');
-  s.advance(15);
-  s.run('出关');
-  assert.equal(s.player().exp, 1500);
-  const before = s.player();
-  s.run('突破');
-  const asked = s.player();
-  assert.equal(asked.breakthroughTrial.status, 'awaiting');
-  assert.equal(asked.exp, before.exp);
-  assert.equal(asked.realm, before.realm);
-  assert.equal(asked.money, before.money);
-  assert.deepEqual(asked.inventory, before.inventory);
-  assert.equal(asked.breakthroughAt, before.breakthroughAt);
+  s.seed(p => { p.realm = 3; p.exp = 6000; p.hp = 6000; p.mp = 3000; p.inventory['1999'] = 2; });
   s.setRandom(0.999999);
   s.run('渡厄突破');
   const failed = s.player();
-  assert.equal(failed.realm, 0);
-  assert.equal(failed.exp, 1500);
+  assert.equal(failed.realm, 3);
+  assert.equal(failed.exp, 6000);
   assert.equal(failed.inventory['1999'], 1);
-  assert.equal(failed.breakthroughBonus, 50);
+  assert.equal(failed.breakthroughBonus, 15);
   assert.notEqual(failed.breakthroughAt, null);
   s.run('渡厄突破');
   assert.deepEqual(s.player(), failed);
@@ -108,7 +94,7 @@ test('转账守恒，余额不足和不存在的跨群目标不产生部分写�
   s.run('我要修仙', 'b');
   s.run('送灵石 @b 10000', 'a', 'group', 'b');
   assert.equal(s.player().money, 10000);
-  assert.equal(s.player('b').money, 10000);
+  assert.equal(s.player('b').money, 30000);
   const sender = s.player();
   const recipient = s.player('b');
   s.run('送灵石 @b 10001', 'a', 'group', 'b');
@@ -199,66 +185,37 @@ test('礼包逐份领取且冷却和次数持久化', t => {
   assert.deepEqual(s.player(), final);
 });
 
-test('闭关互斥，付费出关按原结算顺序扣钱并受修为上限约束', t => {
-  const s = session(t);
-  s.run('我要修仙');
-  const idle = s.player();
-  s.run('出关');
-  assert.deepEqual(s.player(), idle);
-  s.run('新手礼包领取');
-  s.run('闭关');
-  const closing = s.player();
-  s.advance(25);
-  s.run('闭关');
-  assert.deepEqual(s.player(), closing);
-  s.run('灵石出关');
-  assert.equal(s.player().money, 14000);
-  assert.equal(s.player().exp, 1500);
-  assert.equal(s.player().activity, null);
-  assert.equal(s.player().hp, 100);
-  assert.equal(s.player().mp, 50);
-});
 
-test('突破门槛、失败惩罚、冷却和保底提升遵循状态变化', t => {
+test('首次与小境界突破即时成功，修为门槛仍生效且不消耗保护丹', t => {
   const s = session(t);
-  s.run('我要修仙');
+  s.run('修仙');
   const starter = s.player();
-  s.run('直接突破');
+  s.run('突破');
   assert.deepEqual(s.player(), starter);
-  s.run('闭关');
-  s.advance(15);
-  s.run('出关');
-  const noPill = s.player();
-  s.run('渡厄突破');
-  assert.deepEqual(s.player(), noPill);
+  s.seed(p => { p.exp = 1500; p.inventory['1999'] = 2; });
   s.setRandom(0.999999);
-  s.run('直接突破');
-  assert.equal(s.player().exp, 1350);
-  assert.equal(s.player().breakthroughBonus, 50);
-  s.run('闭关');
-  s.advance(15);
-  s.run('出关');
-  const recovering = s.player();
-  s.run('直接突破');
-  assert.deepEqual(s.player(), recovering);
-  s.advance(45);
-  s.run('直接突破');
+  const first = s.run('突破');
+  assert.equal(first.reviewRequest, undefined);
   assert.equal(s.player().realm, 1);
-  assert.equal(s.player().exp, 1500);
   assert.equal(s.player().hp, 1500);
-  assert.equal(s.player().mp, 750);
-  assert.equal(s.player().breakthroughBonus, 0);
+  s.seed(p => { p.exp = 3000; });
+  s.run('渡厄突破');
+  assert.equal(s.player().realm, 2);
+  assert.equal(s.player().inventory['1999'], 2);
+  s.run('直接突破');
+  assert.equal(s.player().realm, 3);
 });
 
-test('突破失败气血真元限制到剩余修为上限而非写成损失数', t => {
+test('大境界失败的资源变化准确，未选择保护时扣除修为并限制气血真元上限', t => {
   const s = session(t);
   s.run('我要修仙');
-  s.seed(p => { p.realm = 1; p.exp = 3000; p.hp = 3000; p.mp = 1500; });
+  s.seed(p => { p.realm = 3; p.exp = 6000; p.hp = 6000; p.mp = 3000; });
   s.setRandom(0.999999);
-  s.run('直接突破');
-  assert.equal(s.player().exp, 2700);
-  assert.equal(s.player().hp, 2700);
-  assert.equal(s.player().mp, 1350);
+  s.run('突破');
+  assert.equal(s.player().realm, 3);
+  assert.equal(s.player().exp, 5400);
+  assert.equal(s.player().hp, 5400);
+  assert.equal(s.player().mp, 2700);
 });
 
 test('丹药突破加成在实际尝试后消耗，成功不扣门槛修为', t => {
@@ -346,11 +303,6 @@ test('悬赏放弃需足额扣款，不存在任务、活动互斥和上限拒�
   s.run('悬赏令结算');
   s.run('悬赏令终止');
   assert.deepEqual(s.player(), idle);
-  s.run('闭关');
-  const closing = s.player();
-  s.run('悬赏令接取1');
-  assert.deepEqual(s.player(), closing);
-  s.run('出关');
   s.run('悬赏令接取1');
   const active = s.player();
   s.run('悬赏令');

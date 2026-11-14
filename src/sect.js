@@ -28,12 +28,26 @@ const TASKS = [
   { name: '仗义疏财', desc: '替受困师弟偿清欠款。', kind: 'money', cost: 100_000, give: 0.0085, sect: 12_000 },
   { name: '红尘寻宝', desc: '在山下市场为宗门购入蒙尘奇宝。', kind: 'money', cost: 150_000, give: 0.009, sect: 18_000 }
 ];
+const SYSTEM_SECTS = [
+  { key: 'taixuan', name: '太玄剑宗', ownerName: '玄霄真人', technique: '9003', skill: '8004' },
+  { key: 'danxia', name: '丹霞谷', ownerName: '丹霞仙子', technique: '9002', skill: '8001' },
+  { key: 'xuanyuan', name: '玄元道宫', ownerName: '清虚道君', technique: '9001', skill: '8003' }
+];
+const SYSTEM_PROMOTIONS = [
+  { contribution: 300_000, position: 1 },
+  { contribution: 100_000, position: 2 },
+  { contribution: 30_000, position: 3 }
+];
+const SYSTEM_GROWTH = '本宗按贡献授职：贡献达30000/100000/300000，分别晋升内门/亲传/长老；使用贡献不降职，最高为长老。本宗由仙长执掌，掌门之位不传予弟子。';
 const HELP = [
   '宗门：创建宗门 名称（元婴境圆满、400万灵石）、宗门列表、加入宗门 编号、我的宗门、宗门成员查询。',
   '治理：宗门捐献 数量、宗门职位变更 @成员 1～4、踢出宗门 @成员、宗主传位 @成员、退出宗门。',
   '成长：宗门任务接取/我的宗门任务/宗门任务完成/宗门任务刷新；升级攻击修炼。',
   '秘籍：宗门功法搜寻、宗门神通搜寻、宗门功法查询、学习宗门功法 名称、学习宗门神通 名称。',
-  '丹房：宗门丹房建设、宗门丹药领取。宗门每天北京时间11:00、12:00各按建设度获得一次资材。'
+  '丹房：宗门丹房建设、宗门丹药领取。宗门每天北京时间11:00、12:00各按建设度获得一次资材。',
+  '本界常驻宗门由仙长执掌，练气境初期可加入；道友创立的宗门无境界入门门槛。',
+  SYSTEM_GROWTH,
+  '常驻宗门初始建设度150万、宗门灵石20万、资材200万；已有黄级丹房及人阶下品秘籍，资材发放与丹房维护均循旧例。'
 ].join('\n');
 
 function localDay(now) {
@@ -45,6 +59,56 @@ function materialSlot(now) {
   const day = Math.floor(shifted / DAY);
   const hour = Math.floor((shifted - day * DAY) / (60 * MINUTE));
   return day * 2 + (hour >= 12 ? 2 : hour >= 11 ? 1 : 0);
+}
+
+// 旧存档计数缺失或落后时，只在正常宗门事务里推进到已用编号之后。
+function ensureSystemSects(ctx) {
+  const sects = Object.values(ctx.world.sects);
+  for (const sect of sects) {
+    if (sect.id >= ctx.world.nextSectId) ctx.world.nextSectId = safeAdd(sect.id, 1, '宗门编号');
+  }
+  if (ctx.world.systemSectsSeeded) return;
+  for (const template of SYSTEM_SECTS) {
+    if (sects.some(sect => sect.system && sect.systemKey === template.key)) continue;
+    const id = ctx.world.nextSectId;
+    ctx.world.nextSectId = safeAdd(id, 1, '宗门编号');
+    ctx.world.sects[String(id)] = {
+      id, name: template.name, system: true, systemKey: template.key,
+      ownerId: null, ownerName: template.ownerName, minJoinRealm: 1,
+      scale: 1_500_000, reserve: 200_000, materials: 2_000_000,
+      techniques: [template.technique], skills: [template.skill], elixirRoomLevel: 1,
+      createdAt: ctx.now, lastMaterialSlot: materialSlot(ctx.now), lastMaintenanceDay: localDay(ctx.now)
+    };
+  }
+  ctx.world.systemSectsSeeded = true;
+}
+
+function ownerLabel(ctx, sect) {
+  return sect.system ? `${sect.ownerName}（本界仙长）` : ctx.store.get(ctx.groupId, sect.ownerId)?.name ?? sect.ownerId;
+}
+
+function joinRequirement(sect) {
+  return sect.system ? `${data.realms[sect.minJoinRealm].name}可入门` : '已创建角色即可入门';
+}
+
+function promoteSystemMember(ctx, sect) {
+  if (!sect.system) return '';
+  const position = SYSTEM_PROMOTIONS.find(rule => ctx.player.sectContribution >= rule.contribution)?.position ?? 4;
+  if (ctx.player.sectPosition <= position) return '';
+  ctx.player.sectPosition = position;
+  return `\n贡献达标，晋升${POSITIONS[position]}。`;
+}
+
+function requireSectOwner(ctx, sect, action) {
+  if (sect.system) throw new GameError(`本宗由仙长执掌，弟子不可${action}。`);
+  if (ctx.player.sectPosition !== 0 || sect.ownerId !== ctx.userId) throw new GameError(`只有宗主可以${action}。`);
+}
+
+function requireSectGovernor(ctx, sect, action) {
+  if (sect.system) throw new GameError(`本宗由仙长执掌，弟子不可${action}。`);
+  if (ctx.player.sectPosition > 1 || (ctx.player.sectPosition === 0 && sect.ownerId !== ctx.userId)) {
+    throw new GameError(`只有宗主和长老可以${action}。`);
+  }
 }
 
 function refreshSect(sect, now) {
@@ -69,6 +133,7 @@ function currentSect(ctx) {
   const sect = ctx.world.sects[String(ctx.player.sectId)];
   if (!sect) throw new Error(`玩家宗门存档缺失：${ctx.player.sectId}`);
   refreshSect(sect, ctx.now);
+  promoteSystemMember(ctx, sect);
   return sect;
 }
 
@@ -94,7 +159,7 @@ function taskText(task, now) {
 }
 
 function searchManual(ctx, sect, kind) {
-  if (ctx.player.sectPosition !== 0) throw new GameError('只有宗主可以搜寻宗门秘籍。');
+  requireSectOwner(ctx, sect, '搜寻宗门秘籍');
   const gear = sectGear(sect);
   const level = LEVEL_NAMES[gear - 1];
   const collection = kind === 'technique' ? data.techniques : data.skills;
@@ -133,7 +198,7 @@ function learnManual(ctx, sect, kind) {
 }
 
 function buildElixirRoom(ctx, sect) {
-  if (ctx.player.sectPosition !== 0) throw new GameError('只有宗主可以建设宗门丹房。');
+  requireSectOwner(ctx, sect, '建设宗门丹房');
   if (sect.elixirRoomLevel >= ELIXIR_ROOMS.length) throw new GameError('宗门丹房已达仙级。');
   const room = ELIXIR_ROOMS[sect.elixirRoomLevel];
   if (sect.scale < room.scale || sect.reserve < room.stone) throw new GameError(`本级丹房需要${room.scale}建设度和${room.stone}宗门灵石；当前${sect.scale}/${sect.reserve}。`);
@@ -165,15 +230,63 @@ function claimElixir(ctx, sect) {
   return `领取宗门丹药：${Object.entries(rewards).map(([id, count]) => `${items.get(id).name}×${count}`).join('、')}。`;
 }
 
+function canCompleteTask(player, now) {
+  const task = player.sectTask;
+  if (!task || now < task.readyAt) return false;
+  if (task.kind === 'money') return player.money >= task.cost;
+  const cost = Math.floor((player.exp / 2) * task.cost);
+  return player.hp > player.exp / 10 && player.hp > cost;
+}
+
+function memberChoices(ctx, sect) {
+  const player = ctx.player;
+  const choices = [{ label: '宗门成员', command: '宗门成员查询' }];
+  if (player.sectTask) {
+    choices.push(canCompleteTask(player, ctx.now) ? { label: '完成宗门任务', command: '宗门任务完成' } : { label: '我的任务', command: '我的宗门任务' });
+  } else if (player.daily.sectTasks < 3) choices.push({ label: '接取宗门任务', command: '宗门任务接取' });
+  choices.push({ label: '宗门功法', command: '宗门功法查询' });
+  if (player.sectPosition !== 4) {
+    if (sect.elixirRoomLevel && player.sectContribution >= 100_000 && !player.daily.sectElixirClaimed
+      && sect.materials >= ELIXIR_ROOMS[sect.elixirRoomLevel - 1].scale) {
+      choices.push({ label: '领取宗门丹药', command: '宗门丹药领取' });
+    }
+    const cap = Math.min(25, Math.floor(sect.scale / 500_000));
+    const cost = PRACTICE_COSTS[player.attackPractice];
+    if (player.attackPractice < cap && sect.materials >= cost && player.sectContribution >= cost) {
+      choices.push({ label: '升级攻击修炼', command: '升级攻击修炼' });
+    }
+  }
+  if (player.sectPosition !== 0) choices.push({ label: '退出宗门', command: '退出宗门' });
+  choices.push({ label: '宗门帮助', command: '宗门帮助' });
+  return choices;
+}
+
+function taskChoices(ctx) {
+  ctx.choices = [];
+  if (canCompleteTask(ctx.player, ctx.now)) ctx.choices.push({ label: '完成宗门任务', command: '宗门任务完成' });
+  if (ctx.player.sectTask && ctx.now >= (ctx.player.lastSectTaskRefreshAt ?? 0) + 5 * MINUTE) {
+    ctx.choices.push({ label: '刷新宗门任务', command: '宗门任务刷新' });
+  }
+  ctx.choices.push({ label: '我的宗门', command: '我的宗门' });
+}
+
 function handleSect(ctx) {
   if (!recognizesSect(ctx.text)) return null;
-  if (ctx.text === '宗门帮助') return HELP;
+  if (ctx.text === '宗门帮助') {
+    ctx.choices = [{ label: '宗门列表', command: '宗门列表' }, { label: '我的宗门', command: '我的宗门' }, { label: '状态', command: '我的状态' }];
+    return HELP;
+  }
   requirePlayer(ctx.player);
+  ensureSystemSects(ctx);
   if (ctx.text === '宗门列表') {
     const sects = Object.values(ctx.world.sects);
     for (const sect of sects) refreshSect(sect, ctx.now);
     sects.sort((a, b) => b.scale - a.scale || a.id - b.id);
-    return `本群宗门列表\n${sects.length ? sects.map((sect, index) => `${index + 1}. [${sect.id}] ${sect.name} · 建设度${sect.scale} · 宗主${ctx.store.get(ctx.groupId, sect.ownerId)?.name ?? sect.ownerId}`).join('\n') : '暂无宗门。'}`;
+    ctx.choices = ctx.player.sectId === null
+      ? sects.filter(sect => !sect.system || ctx.player.realm >= sect.minJoinRealm).slice(0, 7).map(sect => ({ label: `加入${sect.name}`, command: `加入宗门 ${sect.id}` }))
+      : [{ label: '我的宗门', command: '我的宗门' }];
+    ctx.choices.push({ label: '宗门帮助', command: '宗门帮助' });
+    return `本群宗门列表\n${sects.map((sect, index) => `${index + 1}. [${sect.id}] ${sect.name}（${sect.system ? '常驻宗门' : '道友创立的宗门'}）· 建设度${sect.scale} · 宗主${ownerLabel(ctx, sect)} · ${joinRequirement(sect)}`).join('\n')}`;
   }
   if (ctx.text.startsWith('创建宗门')) {
     if (ctx.player.sectId !== null) throw new GameError('已经加入宗门，不能另建宗门。');
@@ -185,7 +298,8 @@ function handleSect(ctx) {
     const id = ctx.world.nextSectId;
     ctx.world.nextSectId = safeAdd(id, 1, '宗门编号');
     ctx.world.sects[String(id)] = {
-      id, name, ownerId: ctx.userId, scale: 0, reserve: 0, materials: 0,
+      id, name, system: false, systemKey: null, ownerId: ctx.userId, ownerName: null, minJoinRealm: 0,
+      scale: 0, reserve: 0, materials: 0,
       techniques: [], skills: [], elixirRoomLevel: 0, createdAt: ctx.now,
       lastMaterialSlot: materialSlot(ctx.now), lastMaintenanceDay: localDay(ctx.now)
     };
@@ -201,22 +315,25 @@ function handleSect(ctx) {
     const id = positiveInteger(match[1], '宗门编号');
     const sect = ctx.world.sects[String(id)];
     if (!sect) throw new GameError('本群没有这个宗门编号。');
+    if (sect.system && ctx.player.realm < sect.minJoinRealm) throw new GameError(`加入${sect.name}至少需要${data.realms[sect.minJoinRealm].name}。`);
     refreshSect(sect, ctx.now);
     ctx.player.sectId = id;
     ctx.player.sectPosition = 4;
     ctx.player.sectContribution = 0;
-    return `加入${sect.name}，当前职位为外门弟子。`;
+    ctx.choices = memberChoices(ctx, sect);
+    ctx.choices.unshift({ label: '我的宗门', command: '我的宗门' });
+    return `加入${sect.name}（${sect.system ? '常驻宗门，仙长执掌' : '道友创立的宗门'}），当前职位为外门弟子。${sect.system ? `\n${SYSTEM_GROWTH}` : ''}`;
   }
   const sect = currentSect(ctx);
   if (ctx.text === '我的宗门') {
-    const owner = ctx.store.get(ctx.groupId, sect.ownerId);
     const room = sect.elixirRoomLevel ? ELIXIR_ROOMS[sect.elixirRoomLevel - 1].name : '暂无';
-    return `${ctx.player.name}所在宗门\n宗门：${sect.name} [${sect.id}]\n宗主：${owner?.name ?? sect.ownerId}\n职位：${POSITIONS[ctx.player.sectPosition]}\n建设度：${sect.scale} · 宗门灵石：${sect.reserve} · 资材：${sect.materials}\n个人贡献：${ctx.player.sectContribution} · 攻击修炼：${ctx.player.attackPractice}/25\n丹房：${room}`;
+    ctx.choices = memberChoices(ctx, sect);
+    return `${ctx.player.name}所在宗门\n宗门：${sect.name} [${sect.id}]（${sect.system ? '常驻宗门' : '道友创立的宗门'}）\n宗主：${ownerLabel(ctx, sect)}\n职位：${POSITIONS[ctx.player.sectPosition]}\n建设度：${sect.scale} · 宗门灵石：${sect.reserve} · 资材：${sect.materials}\n个人贡献：${ctx.player.sectContribution} · 攻击修炼：${ctx.player.attackPractice}/25\n丹房：${room} · ${joinRequirement(sect)}${sect.system ? `\n${SYSTEM_GROWTH}` : ''}`;
   }
   if (ctx.text === '宗门成员查询') {
     const members = ctx.store.list(ctx.groupId).filter(player => player.sectId === sect.id)
       .sort((a, b) => a.sectPosition - b.sectPosition || b.sectContribution - a.sectContribution);
-    return `${sect.name}成员\n${members.map((member, index) => `${index + 1}. ${member.name}（${member.userId}）· ${POSITIONS[member.sectPosition]} · 贡献${member.sectContribution}`).join('\n')}`;
+    return `${sect.name}成员${sect.system ? `\n宗主：${sect.ownerName}（常驻掌门）` : ''}\n${members.map((member, index) => `${index + 1}. ${member.name}（${member.userId}）· ${POSITIONS[member.sectPosition]} · 贡献${member.sectContribution}`).join('\n')}`;
   }
   if (ctx.text.startsWith('宗门捐献')) {
     const match = ctx.text.match(/^宗门捐献\s*(\d+)$/u);
@@ -226,10 +343,12 @@ function handleSect(ctx) {
     sect.scale = safeAdd(sect.scale, amount, '宗门建设度');
     sect.reserve = safeAdd(sect.reserve, amount, '宗门灵石');
     ctx.player.sectContribution = safeAdd(ctx.player.sectContribution, amount, '宗门贡献');
-    return `捐献${amount}灵石；宗门建设度和储备各增加${amount}，个人贡献${ctx.player.sectContribution}。`;
+    const promotion = promoteSystemMember(ctx, sect);
+    ctx.choices = memberChoices(ctx, sect);
+    return `捐献${amount}灵石；宗门建设度和储备各增加${amount}，个人贡献${ctx.player.sectContribution}。${promotion}`;
   }
   if (ctx.text.startsWith('宗门职位变更')) {
-    if (ctx.player.sectPosition > 1) throw new GameError('只有宗主和长老可以管理职位。');
+    requireSectGovernor(ctx, sect, '管理职位');
     const target = targetMember(ctx, sect, '职位变更');
     const match = ctx.text.match(/([1-4])$/u);
     if (!match) throw new GameError('格式：宗门职位变更 @成员 1～4。');
@@ -240,7 +359,7 @@ function handleSect(ctx) {
     return `${target.name}的职位变更为${POSITIONS[position]}。`;
   }
   if (ctx.text.startsWith('踢出宗门')) {
-    if (ctx.player.sectPosition > 1) throw new GameError('只有宗主和长老可以踢出成员。');
+    requireSectGovernor(ctx, sect, '踢出成员');
     const target = targetMember(ctx, sect, '踢出宗门');
     if (target.sectPosition <= ctx.player.sectPosition) throw new GameError('不能踢出职位不低于自己的成员。');
     target.sectId = null; target.sectPosition = null; target.sectContribution = 0; target.sectTask = null;
@@ -248,7 +367,7 @@ function handleSect(ctx) {
     return `${target.name}已被${sect.name}除名。`;
   }
   if (ctx.text.startsWith('宗主传位')) {
-    if (ctx.player.sectPosition !== 0) throw new GameError('只有宗主可以传位。');
+    requireSectOwner(ctx, sect, '传位');
     const target = targetMember(ctx, sect, '宗主传位');
     target.sectPosition = 0;
     ctx.player.sectPosition = 1;
@@ -260,15 +379,20 @@ function handleSect(ctx) {
     if (ctx.player.sectPosition === 0) throw new GameError('宗主须先传位，不能直接退出宗门。');
     const name = sect.name;
     ctx.player.sectId = null; ctx.player.sectPosition = null; ctx.player.sectContribution = 0; ctx.player.sectTask = null;
+    ctx.choices = [{ label: '宗门列表', command: '宗门列表' }, { label: '状态', command: '我的状态' }];
     return `已退出${name}，恢复散修身份。`;
   }
   if (ctx.text === '宗门任务接取' || ctx.text === '我的宗门任务') {
-    if (ctx.text === '我的宗门任务' && !ctx.player.sectTask) return '当前没有宗门任务。';
+    if (ctx.text === '我的宗门任务' && !ctx.player.sectTask) {
+      ctx.choices = memberChoices(ctx, sect);
+      return '当前没有宗门任务。';
+    }
     if (!ctx.player.sectTask) {
       if (ctx.player.daily.sectTasks >= 3) throw new GameError('今日已完成3次宗门任务。');
       const task = TASKS[integer(0, TASKS.length - 1, ctx.random)];
       ctx.player.sectTask = { ...task, readyAt: ctx.now + 15 * MINUTE };
     }
+    taskChoices(ctx);
     return taskText(ctx.player.sectTask, ctx.now);
   }
   if (ctx.text === '宗门任务刷新') {
@@ -278,6 +402,7 @@ function handleSect(ctx) {
     const task = TASKS[integer(0, TASKS.length - 1, ctx.random)];
     ctx.player.sectTask = { ...task, readyAt: ctx.now + 15 * MINUTE };
     ctx.player.lastSectTaskRefreshAt = ctx.now;
+    taskChoices(ctx);
     return `宗门任务已刷新。\n${taskText(ctx.player.sectTask, ctx.now)}`;
   }
   if (ctx.text === '宗门任务完成') {
@@ -296,7 +421,9 @@ function handleSect(ctx) {
     ctx.player.sectContribution = safeAdd(ctx.player.sectContribution, task.sect, '宗门贡献');
     ctx.player.daily.sectTasks++;
     ctx.player.sectTask = null;
-    return `完成${task.name}，获得${gain}修为；宗门建设度与灵石各+${task.sect}、资材+${task.sect * 10}、个人贡献+${task.sect}。今日${ctx.player.daily.sectTasks}/3次。`;
+    const promotion = promoteSystemMember(ctx, sect);
+    ctx.choices = memberChoices(ctx, sect);
+    return `完成${task.name}，获得${gain}修为；宗门建设度与灵石各+${task.sect}、资材+${task.sect * 10}、个人贡献+${task.sect}。今日${ctx.player.daily.sectTasks}/3次。${promotion}`;
   }
   if (ctx.text === '升级攻击修炼') {
     if (ctx.player.sectPosition === 4) throw new GameError('外门弟子不能使用宗门资材升级攻击修炼。');
@@ -308,6 +435,7 @@ function handleSect(ctx) {
     sect.materials -= cost;
     ctx.player.sectContribution -= cost;
     ctx.player.attackPractice++;
+    ctx.choices = memberChoices(ctx, sect);
     return `攻击修炼升至${ctx.player.attackPractice}级，攻击加成${ctx.player.attackPractice * 4}%；消耗${cost}资材和贡献。`;
   }
   if (ctx.text === '宗门功法搜寻') return searchManual(ctx, sect, 'technique');
@@ -317,6 +445,18 @@ function handleSect(ctx) {
       ...sect.techniques.map(id => `功法：${items.get(id).name} [${id}] · ${items.get(id).level}`),
       ...sect.skills.map(id => `神通：${items.get(id).name} [${id}] · ${items.get(id).level}`)
     ];
+    ctx.choices = [];
+    if (ctx.player.sectPosition !== 4) {
+      for (const [kind, ids] of [['technique', sect.techniques], ['skill', sect.skills]]) {
+        for (const id of ids) {
+          const cost = (LEVEL_NAMES.indexOf(items.get(id).level) + 1) * 600_000;
+          if (ctx.player.equipment[kind] === id || sect.materials < cost) continue;
+          ctx.choices.push({ label: `学习${items.get(id).name}`, command: `学习宗门${kind === 'technique' ? '功法' : '神通'} ${id}` });
+        }
+      }
+    }
+    ctx.choices = ctx.choices.slice(0, 6);
+    ctx.choices.push({ label: '我的宗门', command: '我的宗门' }, { label: '宗门帮助', command: '宗门帮助' });
     return `${sect.name}宗门秘籍\n${rows.length ? rows.join('\n') : '尚无秘籍，由宗主搜寻。'}`;
   }
   if (ctx.text.startsWith('学习宗门功法')) return learnManual(ctx, sect, 'technique');

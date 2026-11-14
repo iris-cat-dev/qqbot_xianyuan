@@ -9,36 +9,19 @@ const {
 const { playerFighter, bossFighter, fight } = require('./combat');
 const encounterData = require('../data/encounter-data.json');
 const { recordJourney } = require('./journey');
+const { grantRealmLoot, formatLoot } = require('./loot');
 const { recognizesEncounters } = require('./input');
 const { makeRiftReviewRequest, validateRiftReview } = require('./rift-review');
+const { RIFT_STORY_IDS, LEGACY_RIFT_STORY_ID, riftStoryScene, riftStoryEnding } = require('./rift-stories');
 const DAY = 24 * 60 * MINUTE;
 const BEIJING_OFFSET = 8 * 60 * MINUTE;
 
-const RIFT_SCENES = [
-  {
-    id: 'threshold', title: '灵雾石门',
-    describe: name => `${name}入口灵雾翻涌，半掩石门上爬满暗红符纹。门前散落着断裂法器，雾中还有脚步声逼近。`
-  },
-  {
-    id: 'ward', title: '残阵岔路',
-    describe: name => `深入${name}后，前路被一座残缺禁阵截断。左侧石廊传来水声，右侧地面留有新鲜拖痕，阵眼则忽明忽暗。`
-  },
-  {
-    id: 'heart', title: '秘境核心',
-    describe: name => `${name}核心悬着一团宝光，守护灵影正在苏醒。四周石柱不断崩裂，退路也被涌动灵气逐渐封住。`
-  }
-];
 const OUTCOME_SCORE = { success: 2, mixed: 1, failure: 0 };
-const OUTCOME_LABEL = { success: '破局', mixed: '险过', failure: '受挫' };
 
-function riftScene(snapshot, round) {
-  const template = RIFT_SCENES[round];
-  return { id: template.id, title: template.title, description: template.describe(snapshot.name) };
-}
 
-function adventurePrompt(activity, adventure) {
+function adventurePrompt(player, activity, adventure) {
   const scene = adventure.scene;
-  return `【${activity.rift.name}·第${adventure.round + 1}/${adventure.maxRounds}幕·${scene.title}】\n${scene.description}\n你准备怎么做？直接回复行动，几个字或一句话即可。若不想互动，也可在进入${activity.rift.time}分钟后发送“秘境结算”。`;
+  return `【${activity.rift.name}·第${adventure.round + 1}/${adventure.maxRounds}幕·${scene.title}】\n${scene.description}\n你准备怎么做？直接回复行动，几个字或一句话即可。三幕累计至少5分（成功2分、险过1分）取得最终宝藏：原主奖外另得药材×3及法器或防具×1（主奖已有装备则不重复加件），按结算时境界取可用最近档，收入背包不自动穿戴。当前${data.realms[player.realm].name}，江湖凡品至天道装备均有真实档位。若不想互动，也可在进入${activity.rift.time}分钟后发送“秘境结算”。`;
 }
 
 function rememberAdventure(adventure, message) {
@@ -46,19 +29,25 @@ function rememberAdventure(adventure, message) {
   return message;
 }
 
-function startRiftAdventure(player, activity) {
+function startRiftAdventure(ctx, activity) {
+  const player = ctx.player;
+  const recent = player.journey.filter(entry => entry.type === 'rift' && entry.storyId).map(entry => entry.storyId);
+  const previous = player.riftAdventure?.storyId;
+  if (previous && !recent.slice(-5).includes(previous)) recent.push(previous);
+  const excluded = new Set(recent.slice(-5));
+  const storyId = pick(RIFT_STORY_IDS.filter(id => !excluded.has(id)), ctx.random);
   const adventure = player.riftAdventure = {
-    id: randomUUID(), revision: 0, round: 0, maxRounds: RIFT_SCENES.length,
-    status: 'awaiting', score: 0, scene: riftScene(activity.rift, 0), history: [],
+    id: randomUUID(), revision: 0, round: 0, maxRounds: 3, storyId,
+    status: 'awaiting', score: 0, scene: riftStoryScene(storyId, 0, []), history: [],
     pendingAction: null, receipts: [], promptMessage: '', lastMessage: ''
   };
-  adventure.promptMessage = adventurePrompt(activity, adventure);
+  adventure.promptMessage = adventurePrompt(player, activity, adventure);
   return rememberAdventure(adventure, adventure.promptMessage);
 }
 
 function requestRiftReview(context, activity, adventure) {
   context.reviewRequest = makeRiftReviewRequest(activity, adventure, context.player);
-  return rememberAdventure(adventure, '秘境正在推演你的行动……');
+  return rememberAdventure(adventure, '此番行动尚未落定，发送“深入探索”续上。');
 }
 
 function handleRiftAnswer(context) {
@@ -83,9 +72,11 @@ function settleRiftAdventure(ctx, activity, adventure, decision) {
   const before = { exp: ctx.player.exp, money: ctx.player.money, hp: ctx.player.hp, mp: ctx.player.mp };
   let event;
   let settlement;
+  let itemGains = [];
+  let lootMessage = '';
   if (adventure.score >= 5) {
     event = 'treasure';
-    settlement = riftTreasure(ctx, snapshot);
+    ({ message: settlement, itemGains, lootMessage } = riftTreasure(ctx, snapshot));
   } else if (adventure.score >= 3) {
     event = 'battle';
     settlement = riftBattle(ctx, snapshot);
@@ -96,12 +87,17 @@ function settleRiftAdventure(ctx, activity, adventure, decision) {
   ctx.player.activity = null;
   adventure.status = 'settled';
   adventure.pendingAction = null;
+  adventure.itemGains = itemGains;
+  const storyId = adventure.storyId ?? LEGACY_RIFT_STORY_ID;
+  const ending = riftStoryEnding(storyId, adventure.score);
+  adventure.storyId = storyId;
+  adventure.endingId = ending.id;
   recordJourney(ctx.player, 'rift', ctx.now, {
-    name: snapshot.name, event: `agent_${event}`, score: adventure.score,
+    name: snapshot.name, storyId, endingId: ending.id, event: `agent_${event}`, score: adventure.score,
     expDelta: ctx.player.exp - before.exp, moneyDelta: ctx.player.money - before.money,
-    hpDelta: ctx.player.hp - before.hp, mpDelta: ctx.player.mp - before.mp
+    hpDelta: ctx.player.hp - before.hp, mpDelta: ctx.player.mp - before.mp, itemGains, lootMessage
   });
-  return `${decision.narrative}\n判定：${OUTCOME_LABEL[decision.outcome]}。${decision.reason}\n三幕评价${adventure.score}/${adventure.maxRounds * 2}。\n${snapshot.name}互动探索结算：\n${settlement}`;
+  return `${decision.narrative}\n【${snapshot.name}·${ending.title}】${ending.description}\n${settlement}`;
 }
 
 function resolveRiftReview(context, { requestId, revision, review }) {
@@ -115,10 +111,11 @@ function resolveRiftReview(context, { requestId, revision, review }) {
   const activity = player.activity;
   if (activity?.kind !== 'rift') {
     adventure.status = 'cancelled';
-    return rememberAdventure(adventure, '本轮秘境已经结束，迟到的判定未生效。');
+    return rememberAdventure(adventure, '这段秘境之行已经结束，本轮未再生效。');
   }
 
   const decision = validateRiftReview(review);
+  adventure.storyId ??= LEGACY_RIFT_STORY_ID;
   adventure.history.push({
     sceneId: adventure.scene.id, action: adventure.pendingAction,
     outcome: decision.outcome, reason: decision.reason, narrative: decision.narrative
@@ -131,9 +128,9 @@ function resolveRiftReview(context, { requestId, revision, review }) {
     adventure.round++;
     adventure.status = 'awaiting';
     adventure.pendingAction = null;
-    adventure.scene = riftScene(activity.rift, adventure.round);
-    adventure.promptMessage = adventurePrompt(activity, adventure);
-    message = `${decision.narrative}\n判定：${OUTCOME_LABEL[decision.outcome]}。${decision.reason}\n${adventure.promptMessage}`;
+    adventure.scene = riftStoryScene(adventure.storyId, adventure.round, adventure.history);
+    adventure.promptMessage = adventurePrompt(player, activity, adventure);
+    message = `${decision.narrative}\n${adventure.promptMessage}`;
   }
   rememberAdventure(adventure, message);
   adventure.receipts.push({ revision, message });
@@ -202,16 +199,13 @@ function refreshBosses(ctx) {
   }
 }
 
-function itemDrop(kind, player, riftRank, random) {
+function itemDrop(kind, player, random) {
+  // main缺失“功法概率设置.json”：保留与悬赏一致的0..6 rank差功法/神通筛选。
+  const rank = playerRank(player);
   const candidates = [];
-  const equipment = kind === 'weapon' || kind === 'armor';
-  // 原版“功法概率设置.json”缺失：功法/神通改用悬赏相同的0..6 rank差筛选，
-  // 不伪造品级概率表；法器/防具仍采用秘境增幅rank与0..30原窗口。
-  const rank = playerRank(player) - (equipment ? riftRank : 0);
-  const window = equipment ? 30 : 6;
   for (const item of items.values()) {
     const difference = Number(item.rank) - rank;
-    if (item.kind === kind && difference >= 0 && difference <= window) candidates.push(item);
+    if (item.kind === kind && difference >= 0 && difference <= 6) candidates.push(item);
   }
   return candidates.length === 0 ? null : pick(candidates, random);
 }
@@ -224,17 +218,32 @@ function grantMoney(player, amount) {
 function riftTreasure(ctx, snapshot) {
   const kind = weighted(encounterData.rift.treasureWeights, ctx.random);
   const labels = { technique: '功法', skill: '神通', weapon: '法器', armor: '防具' };
+  const itemGains = [];
+  let primary;
   if (kind === 'money') {
     const money = (snapshot.rank + integer(1, 10, ctx.random)) * encounterData.rift.moneyBase;
-    return `搜寻秘境宝藏，${grantMoney(ctx.player, money)}`;
+    primary = `搜寻秘境宝藏，${grantMoney(ctx.player, money)}`;
+  } else if (kind === 'weapon' || kind === 'armor') {
+    const equipment = grantRealmLoot(ctx, kind, 1);
+    itemGains.push(equipment);
+    primary = `搜寻秘境${labels[kind]}。`;
+  } else {
+    const item = itemDrop(kind, ctx.player, ctx.random);
+    if (!item) primary = `搜寻${labels[kind]}，未寻得与你境界相宜之物。`;
+    else if (integer(0, 100, ctx.random) > Math.min(100, 60 + 5 * snapshot.rank)) {
+      primary = `争夺${labels[kind]}失败，${grantMoney(ctx.player, encounterData.rift.moneyBase / 2)}`;
+    } else {
+      addItem(ctx.player, item.id);
+      itemGains.push({ id: item.id, name: item.name, kind: item.kind, rank: Number(item.rank), count: 1 });
+      primary = '搜寻秘境宝藏。';
+    }
   }
-  const item = itemDrop(kind, ctx.player, snapshot.rank, ctx.random);
-  if (!item) return `搜寻${labels[kind]}，当前rank窗口没有可掉落物品，本次未获得物品。`;
-  if ((kind === 'technique' || kind === 'skill') && integer(0, 100, ctx.random) > Math.min(100, 60 + 5 * snapshot.rank)) {
-    return `争夺${labels[kind]}失败，${grantMoney(ctx.player, encounterData.rift.moneyBase / 2)}`;
+  itemGains.push(grantRealmLoot(ctx, 'herb', 3));
+  if (!itemGains.some(item => item.kind === 'weapon' || item.kind === 'armor')) {
+    itemGains.push(grantRealmLoot(ctx, pick(['weapon', 'armor'], ctx.random), 1));
   }
-  addItem(ctx.player, item.id);
-  return `搜寻秘境宝藏，获得${item.level}·${item.name}×1（${labels[kind]}），已收入背包。`;
+  const lootMessage = formatLoot(itemGains);
+  return { message: `${primary}\n${lootMessage}`, itemGains, lootMessage };
 }
 
 function riftLoss(ctx) {
@@ -295,26 +304,37 @@ function settleRift(ctx) {
   const activity = ctx.player.activity;
   if (activity?.kind !== 'rift') throw new GameError('你没有正在探索的秘境，请先发送“秘境探索”。');
   const adventure = ctx.player.riftAdventure;
-  if (adventure?.status === 'judging') throw new GameError('本轮秘境行动仍在判定中，请稍后重试。');
+  if (adventure?.status === 'judging') throw new GameError('此番行动尚未落定，发送“深入探索”续上。');
   const until = activity.startedAt + activity.rift.time * MINUTE;
   if (ctx.now < until) throw new GameError(`${activity.rift.name}探索还需${remaining(until, ctx.now)}分钟；也可以直接回复当前场景行动。`);
   const snapshot = activity.rift;
   const before = { exp: ctx.player.exp, money: ctx.player.money, hp: ctx.player.hp, mp: ctx.player.mp };
   const event = weighted(encounterData.rift.eventWeights, ctx.random);
   let message;
+  let itemGains = [];
+  let lootMessage = '';
+  let endingScore = event === 'treasure' ? 5 : 0;
   if (event === 'nothing') message = `未寻得奇遇，${grantMoney(ctx.player, encounterData.rift.moneyBase / 2)}`;
-  else if (event === 'treasure') message = riftTreasure(ctx, snapshot);
-  else message = weighted(encounterData.rift.battleWeights, ctx.random) === 'boss'
-    ? riftBattle(ctx, snapshot) : riftLoss(ctx);
+  else if (event === 'treasure') ({ message, itemGains, lootMessage } = riftTreasure(ctx, snapshot));
+  else if (weighted(encounterData.rift.battleWeights, ctx.random) === 'boss') {
+    endingScore = 3;
+    message = riftBattle(ctx, snapshot);
+  } else message = riftLoss(ctx);
   ctx.player.activity = null;
+  const storyId = adventure?.storyId ?? LEGACY_RIFT_STORY_ID;
+  const ending = riftStoryEnding(storyId, endingScore);
   recordJourney(ctx.player, 'rift', ctx.now, {
-    name: snapshot.name, event, expDelta: ctx.player.exp - before.exp,
-    moneyDelta: ctx.player.money - before.money, hpDelta: ctx.player.hp - before.hp, mpDelta: ctx.player.mp - before.mp
+    name: snapshot.name, storyId, endingId: ending.id, event, expDelta: ctx.player.exp - before.exp,
+    moneyDelta: ctx.player.money - before.money, hpDelta: ctx.player.hp - before.hp, mpDelta: ctx.player.mp - before.mp,
+    itemGains, lootMessage
   });
-  const result = `${snapshot.name}探索结算：\n${message}`;
+  const result = `${snapshot.name}探索结算：\n【${ending.title}】${ending.description}\n${message}`;
   if (adventure && ['awaiting', 'judging'].includes(adventure.status)) {
     adventure.status = 'settled';
     adventure.pendingAction = null;
+    adventure.itemGains = itemGains;
+    adventure.storyId = storyId;
+    adventure.endingId = ending.id;
     rememberAdventure(adventure, result);
   }
   return result;
@@ -328,22 +348,31 @@ function evilBossDefense(boss, random) {
   return 0;
 }
 
+function evilBossSnapshot(player, boss) {
+  const snapshot = { ...boss };
+  if (middleRealm(player.realm) > middleRealm(boss.realm)) {
+    const exp = data.realms[player.realm].exp;
+    snapshot.maxHp = Math.floor(exp * encounterData.boss.multipliers.hp);
+    snapshot.hp = Math.max(1, Math.floor(boss.hp / boss.maxHp * snapshot.maxHp));
+    snapshot.attack = Math.floor(exp * encounterData.boss.multipliers.attack);
+  }
+  return snapshot;
+}
+
+function evilBossChallenge(player, boss, snapshot) {
+  return snapshot.maxHp === boss.maxHp && snapshot.attack === boss.attack ? ''
+    : `你的境界高于此邪魔，本次按${data.realms[player.realm].name}迎战：气血${snapshot.hp}/${snapshot.maxHp}、攻击${snapshot.attack}；战后按原气血比例记入群内。`;
+}
+
 function fightEvilBoss(ctx, index) {
   const boss = ctx.world.bosses[index];
   if (!boss) throw new GameError('邪魔编号无效，请先发送“邪魔查询”。');
   requireHealthy(ctx.player);
   const player = ctx.player;
   const beforeHp = boss.hp;
-  const battleBoss = { ...boss };
-  let scaling = '';
-  if (middleRealm(player.realm) > middleRealm(boss.realm)) {
-    const exp = data.realms[player.realm].exp;
-    const maxHp = Math.floor(exp * encounterData.boss.multipliers.hp);
-    battleBoss.hp = Math.floor(boss.hp / boss.maxHp * maxHp);
-    battleBoss.maxHp = maxHp;
-    battleBoss.attack = Math.floor(exp * encounterData.boss.multipliers.attack);
-    scaling = `境界高于邪魔，按${data.realms[player.realm].name}临时提升其气血攻击，剩余气血比例保留。\n`;
-  }
+  const playerHpBefore = player.hp;
+  const battleBoss = evilBossSnapshot(player, boss);
+  const scaling = evilBossChallenge(player, boss, battleBoss);
   const result = fight(playerFighter(player), bossFighter(battleBoss, evilBossDefense(boss, ctx.random)), ctx.random);
   writeBattleVitals(player, result);
   const killed = result.winner === 'attacker';
@@ -352,6 +381,7 @@ function fightEvilBoss(ctx, index) {
   boss.money -= money;
   // 高阶玩家战后还原原Boss尺度；非击杀时至少留1HP，不把取整误当击杀。
   boss.hp = killed ? 0 : Math.max(1, Math.floor(result.defender.hp / battleBoss.maxHp * boss.maxHp));
+  const bossHpLoss = beforeHp - boss.hp;
   const points = Math.max(2, Math.floor(damage / battleBoss.maxHp * (30 + 2 * boss.realm)));
   player.bossPoints += points;
   player.money += money;
@@ -363,12 +393,13 @@ function fightEvilBoss(ctx, index) {
     addItem(player, id);
     drop = `${items.get(id).name}×1`;
   }
-  recordJourney(player, 'boss', ctx.now, { name: boss.name, killed, damage, expGain: gain, moneyGain: money, hpRemaining: player.hp });
-  return `${scaling}${result.report}\n${killed ? `击杀邪魔${boss.name}` : result.winner === null ? '久战平局，邪魔继续留在本群' : '不敌邪魔，重伤逃遁'}。\n实际伤害${damage}${scaling ? '（临时提升后的尺度）' : ''}；邪魔气血${beforeHp}→${boss.hp}/${boss.maxHp}。\n获得${money}灵石、${gain}修为、${points}积分；物品：${drop}。\n当前气血${player.hp}、真元${player.mp}；个人积分${player.bossPoints}。`;
+  const hpLoss = playerHpBefore - player.hp;
+  recordJourney(player, 'boss', ctx.now, { name: boss.name, killed, damage, bossHpLoss, hpLoss, expGain: gain, moneyGain: money, hpRemaining: player.hp });
+  return `${scaling ? `${scaling}\n` : ''}迎战${boss.name}：气血${battleBoss.hp}/${battleBoss.maxHp}、攻击${battleBoss.attack}。\n${result.report}\n${killed ? `击杀邪魔${boss.name}` : result.winner === null ? '久战平局，邪魔继续留在本群' : '不敌邪魔，重伤逃遁'}。\n对敌伤害${damage}${scaling ? `（本次挑战尺度），本体气血减少${bossHpLoss}` : ''}；邪魔气血${beforeHp}→${boss.hp}/${boss.maxHp}。自身损血${hpLoss}。\n获得${money}灵石、${gain}修为、${points}积分；物品：${drop}。\n当前气血${player.hp}、真元${player.mp}；个人积分${player.bossPoints}。`;
 }
 
 function duel(ctx) {
-  if (typeof ctx.targetId !== 'string' || !ctx.targetId.trim()) throw new GameError('切磋需要明确@对象，由调用方传入其稳定用户ID targetId；不按昵称寻找。');
+  if (typeof ctx.targetId !== 'string' || !ctx.targetId.trim()) throw new GameError('切磋需要明确@对象。');
   if (ctx.targetId === ctx.userId) throw new GameError('不能与自己切磋。');
   const target = ctx.store.get(ctx.groupId, ctx.targetId);
   if (!target) throw new GameError('切磋对象尚未在本群踏入仙途。');
@@ -386,7 +417,7 @@ function pointsMenu(player) {
 
 function handleEncounters(ctx) {
   if (ctx.answer === true) return handleRiftAnswer(ctx);
-  if (!recognizesEncounters(ctx.text)) return null;
+  if (ctx.text !== '深入探索' && !recognizesEncounters(ctx.text)) return null;
   requirePlayer(ctx.player);
   refreshRift(ctx);
   refreshBosses(ctx);
@@ -397,17 +428,27 @@ function handleEncounters(ctx) {
     const adventure = ctx.player.riftAdventure;
     const current = activity?.kind === 'rift'
       ? adventure && ['awaiting', 'judging'].includes(adventure.status)
-        ? `\n正在探索${activity.rift.name}：互动进度${adventure.history.length}/${adventure.maxRounds}幕，${adventure.status === 'judging' ? '行动判定中' : '直接回复当前行动'}；${remaining(activity.startedAt + activity.rift.time * MINUTE, ctx.now)}分钟后仍可“秘境结算”。`
-        : `\n正在探索${activity.rift.name}：${remaining(activity.startedAt + activity.rift.time * MINUTE, ctx.now)}分钟后可“秘境结算”（以进入快照为准）。`
+        ? `\n正在探索${activity.rift.name}：已行${adventure.history.length}/${adventure.maxRounds}幕，${adventure.status === 'judging' ? '行动尚未落定，可发送“深入探索”续上' : '直接回复当前行动'}；${remaining(activity.startedAt + activity.rift.time * MINUTE, ctx.now)}分钟后仍可“秘境结算”。`
+        : `\n正在探索${activity.rift.name}：${remaining(activity.startedAt + activity.rift.time * MINUTE, ctx.now)}分钟后可“秘境结算”。`
       : '';
-    return `本群秘境：${rift.name}（rank增幅${rift.rank}）\n群共享剩余${rift.count}次，传统结算需${rift.time}分钟；每日北京时间14:00刷新。\n发送“秘境探索”进入三幕互动冒险；可重复参与，无个人每日次数限制。${current}`;
+    return `本群秘境：${rift.name}（秘境层次${rift.rank}）\n剩余${rift.count}次，归来需${rift.time}分钟；每日北京时间14:00再开。\n发送“深入探索”（或“秘境探索”）进入三幕冒险；可重复参与，无个人每日次数限制。高风险：可能损失修为、气血或最多1500000灵石，也可能遭遇战斗；短途低风险请选择“历练”。${current}`;
   }
-  if (ctx.text === '秘境探索') {
-    requireIdle(ctx.player);
-    const trial = ctx.player.breakthroughTrial;
-    if (trial && ['awaiting', 'judging', 'qualified'].includes(trial.status)) {
-      throw new GameError('当前突破尚未结束，请先完成或发送“取消突破”。');
+  if (ctx.text === '秘境探索' || ctx.text === '深入探索') {
+    if (ctx.player.adventure?.source === 'cultivation' && ['generating', 'awaiting', 'judging'].includes(ctx.player.adventure.status)) {
+      ctx.player.adventure = null;
     }
+    const activity = ctx.player.activity;
+    const adventure = ctx.player.riftAdventure;
+    if (activity?.kind === 'rift') {
+      if (adventure?.status === 'judging') return requestRiftReview(ctx, activity, adventure);
+      if (adventure?.status === 'awaiting') return adventure.promptMessage;
+      return `正在探索${activity.rift.name}，还需${remaining(activity.startedAt + activity.rift.time * MINUTE, ctx.now)}分钟；发送“秘境结算”领取。`;
+    }
+    if (['generating', 'awaiting', 'judging'].includes(ctx.player.adventure?.status)) {
+      const current = ctx.player.adventure;
+      return `这段机缘尚未走完，发送“历练”续接，或“取消历练”放下，再“深入探索”。\n${current.promptMessage || current.lastMessage}`;
+    }
+    requireIdle(ctx.player);
     const rift = ctx.world.rift;
     if (rift.count <= 0) throw new GameError('本群秘境共享次数已耗尽，等待下一次北京时间14:00刷新。');
     rift.count--;
@@ -415,8 +456,8 @@ function handleEncounters(ctx) {
       kind: 'rift', label: '秘境探索', startedAt: ctx.now, finishCommand: '秘境探索终止',
       rift: { name: rift.name, rank: rift.rank, time: rift.time }
     };
-    const prompt = startRiftAdventure(ctx.player, ctx.player.activity);
-    return `进入${rift.name}，本群共享剩余${rift.count}次。\n${prompt}\n可用“秘境探索终止”退出，次数不返还、无奖励。`;
+    const prompt = startRiftAdventure(ctx, ctx.player.activity);
+    return `进入${rift.name}，本群共享剩余${rift.count}次。\n${prompt}\n深入秘境可能损失修为、气血或最多1500000灵石，也可能遭遇战斗。可用“秘境探索终止”退出，次数不返还、无奖励。`;
   }
   if (ctx.text === '秘境结算') return settleRift(ctx);
   if (ctx.text === '秘境探索终止') {
@@ -433,9 +474,13 @@ function handleEncounters(ctx) {
   }
   if (ctx.text === '邪魔查询') {
     const bosses = ctx.world.bosses;
-    const description = bosses.length ? bosses.map((boss, index) =>
-      `${index + 1}. ${boss.name} · ${data.realms[boss.realm].name} · 气血${boss.hp}/${boss.maxHp} · 攻击${boss.attack} · 剩余灵石${boss.money}`
-    ).join('\n') : '暂无邪魔；本群今日签到玩家活跃后，下一30分钟批次生成。';
+    const description = bosses.length ? bosses.map((boss, index) => {
+      const snapshot = evilBossSnapshot(ctx.player, boss);
+      const challenge = evilBossChallenge(ctx.player, boss, snapshot);
+      return `${index + 1}. ${boss.name} · ${data.realms[boss.realm].name} · 气血${boss.hp}/${boss.maxHp} · 攻击${boss.attack} · 剩余灵石${boss.money}${challenge ? `\n   ${challenge}` : ''}`;
+    }).join('\n') : '暂无邪魔；本群今日签到玩家活跃后，下一30分钟批次生成。';
+    ctx.choices = bosses.slice(0, 8).map((boss, index) => ({ label: `讨伐${index + 1}·${boss.name}`, command: `讨伐邪魔 ${index + 1}` }));
+    ctx.choices.push({ label: '积分商店', command: '我的积分' }, { label: '状态', command: '我的状态' });
     return `本群邪魔（${bosses.length}/${encounterData.boss.limit}）\n${description}\n每30分钟惰性生成，优先照顾签到活跃玩家境界；发送“讨伐邪魔1”讨伐。`;
   }
   if (ctx.text.startsWith('讨伐邪魔')) {
@@ -443,7 +488,10 @@ function handleEncounters(ctx) {
     if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) < 1) throw new GameError('格式：讨伐邪魔1（或“讨伐邪魔 1”）。');
     return fightEvilBoss(ctx, Number(match[1]) - 1);
   }
-  if (ctx.text === '我的积分' || ctx.text === '积分查询') return pointsMenu(ctx.player);
+  if (ctx.text === '我的积分' || ctx.text === '积分查询') {
+    ctx.choices = encounterData.pointShop.map((good, index) => ({ label: `${items.get(good.id).name}×1·${good.cost}积分`, command: `积分兑换 ${index + 1}` }));
+    return pointsMenu(ctx.player);
+  }
   const match = ctx.text.match(/^积分兑换\s*(\d+)$/u);
   const index = match ? Number(match[1]) - 1 : -1;
   const good = encounterData.pointShop[index];

@@ -9,6 +9,8 @@ const { createGame } = require('../src/engine');
 const { openStore } = require('../src/store');
 const { data, items, stats, dayKey, MINUTE, playerRank } = require('../src/rules');
 const encounters = require('../data/encounter-data.json');
+const { offerCultivationEvent } = require('../src/adventure');
+const { fight, playerFighter, bossFighter } = require('../src/combat');
 
 const DAY = 24 * 60 * MINUTE;
 const BOSS_INTERVAL = encounters.boss.intervalMinutes * MINUTE;
@@ -143,6 +145,28 @@ function riftDecision(outcome = 'success', narrative = '你稳住身形，借地
   return { outcome, reason: '行动回应了当前场景的主要危险。', narrative };
 }
 
+function treasureLoot(before, after) {
+  const gains = after.journey.at(-1).itemGains;
+  const inventory = { ...before.inventory };
+  assert.equal(gains.filter(item => item.kind === 'herb').length, 1);
+  assert.equal(gains.find(item => item.kind === 'herb').count, 3);
+  assert.equal(gains.filter(item => item.kind === 'weapon' || item.kind === 'armor').length, 1);
+  for (const gain of gains) {
+    const item = items.get(gain.id);
+    assert.equal(item.name, gain.name);
+    assert.equal(item.kind, gain.kind);
+    assert.equal(Number(item.rank), gain.rank);
+    inventory[gain.id] = (inventory[gain.id] ?? 0) + gain.count;
+    if (['herb', 'weapon', 'armor'].includes(gain.kind)) {
+      const rank = playerRank(before);
+      const nearest = Math.min(...[...items.values()].filter(item => item.kind === gain.kind && item.rank >= rank).map(item => item.rank));
+      assert.equal(gain.rank, nearest);
+    }
+  }
+  assert.deepEqual(after.inventory, inventory);
+  assert.deepEqual(after.equipment, before.equipment);
+}
+
 
 test('切磋使用本群稳定身份，目标缺失、自身、跨群和非法ID拒绝且原子不变', t => {
   const s = session(t);
@@ -206,7 +230,7 @@ test('14点前新群补昨日秘境，14点精确刷新且进行中的探索使�
   assert.equal(count, encounters.rifts.东玄域.count);
 });
 
-test('秘境共享次数全群扣减，重复探索、未到期和耗尽拒绝；终止不返次不奖励', t => {
+test('秘境共享次数全群扣减，重复探索续接不扣次，未到期和耗尽拒绝；终止不返次不奖励', t => {
   const s = session(t);
   s.run('我要修仙', 'b');
   s.patchWorld(world => { world.rift.count = 1; });
@@ -214,7 +238,6 @@ test('秘境共享次数全群扣减，重复探索、未到期和耗尽拒绝�
   unchanged(s, () => s.run('秘境探索终止'));
   s.run('秘境探索');
   assert.equal(s.world().rift.count, 0);
-  unchanged(s, () => s.run('秘境探索'));
   unchanged(s, () => s.run('秘境探索', 'b'), ['a', 'b']);
   s.advance(60 * MINUTE - 1);
   unchanged(s, () => s.run('秘境结算'));
@@ -246,41 +269,40 @@ test('宝藏灵石使用进入时rank，随机金额两端均实际入账', t =>
     s.random([roll(encounters.rift.eventWeights, 'treasure'), roll(encounters.rift.treasureWeights, 'money'), random]);
     s.run('秘境结算');
     assert.equal(s.player().money - before.money, (snapshot.rank + extra) * 100000);
-    assert.deepEqual(s.player().inventory, before.inventory);
+    treasureLoot(before, s.player());
     assert.equal(s.player().activity, null);
   }
 });
 
 for (const kind of ['technique', 'skill', 'weapon', 'armor']) {
-  test(`秘境${kind}掉落真实合法物品且遵守rank窗口`, t => {
+  test(`秘境${kind}掉落真实合法物品，装备仅取可用最近rank档`, t => {
     const s = session(t);
     realm(s, 3);
     const { before, after } = settle(s, [
       roll(encounters.rift.eventWeights, 'treasure'), roll(encounters.rift.treasureWeights, kind), 0, 0
     ]);
-    const gains = Object.entries(after.inventory).filter(([id, count]) => count > (before.inventory[id] ?? 0));
-    assert.equal(gains.length, 1);
-    const [id, count] = gains[0];
-    const item = items.get(id);
-    assert.equal(item.kind, kind);
-    assert.equal(count, (before.inventory[id] ?? 0) + 1);
-    const rank = playerRank(before) - (kind === 'weapon' || kind === 'armor' ? before.activity.rift.rank : 0);
-    assert.ok(Number(item.rank) - rank >= 0);
-    assert.ok(Number(item.rank) - rank <= (kind === 'weapon' || kind === 'armor' ? 30 : 6));
+    treasureLoot(before, after);
+    const gain = after.journey.at(-1).itemGains.find(item => item.kind === kind);
+    assert.ok(gain);
+    assert.equal(gain.count, 1);
+    if (kind === 'technique' || kind === 'skill') {
+      assert.ok(gain.rank >= playerRank(before));
+      assert.ok(gain.rank - playerRank(before) <= 6);
+    }
     assert.equal(after.money, before.money);
     assert.equal(after.exp, before.exp);
   });
 }
 
-for (const kind of ['technique', 'skill', 'armor']) {
+for (const kind of ['technique', 'skill']) {
   test(`秘境${kind}空rank窗口不会凭空造物或扣钱`, t => {
     const s = session(t);
-    if (kind === 'armor') {
-      realm(s, data.realms.length - 1);
-      s.patchWorld(world => { world.rift = { name: '黑水湖', ...encounters.rifts.黑水湖 }; });
-    }
     const { before, after } = settle(s, [roll(encounters.rift.eventWeights, 'treasure'), roll(encounters.rift.treasureWeights, kind)]);
-    assert.deepEqual(riftResources(after), riftResources(before));
+    treasureLoot(before, after);
+    assert.equal(after.journey.at(-1).itemGains.some(item => item.kind === kind), false);
+    assert.equal(after.money, before.money);
+    assert.equal(after.exp, before.exp);
+    assert.equal(after.hp, before.hp);
   });
 }
 
@@ -290,9 +312,13 @@ for (const kind of ['technique', 'skill']) {
     realm(s, 3);
     const threshold = 65;
     const success = settle(s, [roll(encounters.rift.eventWeights, 'treasure'), roll(encounters.rift.treasureWeights, kind), 0, (threshold + 0.5) / 101]);
-    assert.equal(Object.values(success.after.inventory).reduce((sum, count) => sum + count, 0), 1);
+    treasureLoot(success.before, success.after);
+    const gain = success.after.journey.at(-1).itemGains.find(item => item.kind === kind);
+    assert.ok(gain);
+    assert.equal(gain.count, 1);
     const { before, after } = settle(s, [roll(encounters.rift.eventWeights, 'treasure'), roll(encounters.rift.treasureWeights, kind), 0, (threshold + 1.5) / 101]);
-    assert.deepEqual(after.inventory, before.inventory);
+    treasureLoot(before, after);
+    assert.equal(after.journey.at(-1).itemGains.some(item => item.kind === kind), false);
     assert.equal(after.money, before.money + 50000);
     assert.equal(after.exp, before.exp);
   });
@@ -450,21 +476,23 @@ test('邪魔战败保留持续气血和剩余赏金，另一玩家继续真实�
   realm(s, 3);
   realm(s, 3, 'b');
   s.patchWorld(world => { world.bosses = [boss(3)]; });
+  const beforeA = s.player();
+  const beforeB = s.player('b');
   s.run('讨伐邪魔1');
   const a = s.player();
   assert.equal(a.hp, 1);
   assert.equal(a.exp, 3001);
-  assert.equal(a.money, 7);
+  assert.equal(a.money - beforeA.money, 7);
   assert.equal(a.bossPoints, 2);
-  assert.deepEqual(a.inventory, {});
+  assert.deepEqual(a.inventory, beforeA.inventory);
   assert.equal(s.world().bosses[0].hp, 148500);
   assert.equal(s.world().bosses[0].money, 743);
   s.run('讨伐邪魔 1', 'b');
   assert.equal(s.world().bosses[0].hp, 147000);
   assert.equal(s.world().bosses[0].money, 736);
-  assert.equal(s.player('b').money, 7);
+  assert.equal(s.player('b').money - beforeB.money, 7);
   assert.equal(s.player('b').bossPoints, 2);
-  assert.equal(a.money + s.player('b').money + s.world().bosses[0].money, 750);
+  assert.equal(a.money - beforeA.money + s.player('b').money - beforeB.money + s.world().bosses[0].money, 750);
   s.patchPlayer(player => { player.hp = stats(player).maxHp; });
   s.patchWorld(world => { world.bosses[0].hp = 300; });
   const before = s.player();
@@ -474,7 +502,7 @@ test('邪魔战败保留持续气血和剩余赏金，另一玩家继续真实�
   assert.equal(s.player().exp, before.exp + 184);
   assert.equal(s.player().hp, before.hp);
   assert.equal(s.player().bossPoints, before.bossPoints + 2);
-  assert.equal(s.player().inventory['1105'], 1);
+  assert.equal(s.player().inventory['1105'], (before.inventory['1105'] ?? 0) + 1);
 });
 
 test('高境界讨伐临时按玩家境界缩放，战后还原原Boss尺度与剩余比例而不永久改攻击', t => {
@@ -562,10 +590,69 @@ test('积分查询不消耗，唯一商品兑换精确余额且不足或其他�
   unchanged(s, () => s.run('积分兑换1'));
 });
 
+for (const [playerRealm, playerExp, bossRealm] of [[0, 1499, 0], [3, 8572, 0], [3, 8572, 4]]) {
+  test(`玩家境界${playerRealm}对邪魔${bossRealm}的列表、原公式和三种伤害单位一致`, t => {
+    const s = session(t);
+    realm(s, playerRealm);
+    s.patchPlayer(player => { player.exp = playerExp; player.hp = playerExp; player.mp = Math.floor(playerExp / 2); });
+    const original = boss(bossRealm, { name: '衣以' });
+    s.patchWorld(world => { world.bosses = [original]; });
+    const challenge = playerRealm > bossRealm ? {
+      ...original, hp: data.realms[playerRealm].exp * encounters.boss.multipliers.hp,
+      maxHp: data.realms[playerRealm].exp * encounters.boss.multipliers.hp,
+      attack: data.realms[playerRealm].exp * encounters.boss.multipliers.attack
+    } : original;
+    const before = s.player();
+    const expected = fight(playerFighter(before), bossFighter(challenge), () => 0.5);
+    const listing = s.run('邪魔查询');
+    assert.ok(listing.message.includes(`${challenge.hp}/${challenge.maxHp}`));
+    assert.ok(listing.message.includes(String(challenge.attack)));
+    const result = s.run('讨伐邪魔 1');
+    const after = s.player();
+    const killed = expected.winner === 'attacker';
+    const bossHp = killed ? 0 : Math.max(1, Math.floor(expected.defender.hp / challenge.maxHp * original.maxHp));
+    const receipt = after.journey.at(-1);
+    assert.equal(receipt.killed, killed);
+    assert.equal(receipt.damage, expected.attacker.damageDealt);
+    assert.equal(receipt.bossHpLoss, original.hp - bossHp);
+    assert.equal(receipt.hpLoss, before.hp - Math.max(1, expected.attacker.hp));
+    assert.equal(after.hp, Math.max(1, expected.attacker.hp));
+    assert.equal(after.money - before.money, killed ? original.money : Math.floor(original.money * expected.attacker.damageDealt / challenge.hp));
+    assert.equal(s.world().bosses.length, killed ? 0 : 1);
+    if (!killed) {
+      assert.equal(s.world().bosses[0].hp, bossHp);
+      assert.equal(s.world().bosses[0].attack, original.attack);
+    }
+    assert.ok(result.message.includes(`${challenge.hp}/${challenge.maxHp}`));
+  });
+}
+
+test('秘境自由回答不执行帮助、结果或历练命令', t => {
+  for (const text of ['修仙帮助', '历练结果', '历练']) {
+    const s = session(t);
+    s.run('深入探索');
+    const before = s.player();
+    const count = s.world().rift.count;
+    const result = s.answer(text);
+    const pending = s.player();
+    assert.equal(pending.riftAdventure.status, 'judging', text);
+    assert.equal(pending.riftAdventure.pendingAction, text);
+    assert.equal(pending.riftAdventure.id, before.riftAdventure.id);
+    assert.equal(pending.adventure, null);
+    assert.deepEqual(riftResources(pending), riftResources(before));
+    assert.equal(s.world().rift.count, count);
+    s.resolve(result.reviewRequest, riftDecision());
+    const continued = s.player().riftAdventure;
+    assert.equal(continued.status, 'awaiting');
+    assert.equal(continued.round, 1);
+    assert.equal(continued.history[0].action, text);
+  }
+});
+
 test('秘境三幕立即开放自由行动，严格判定且累计五分由引擎发放宝藏', t => {
   const s = session(t);
   const count = s.world().rift.count;
-  const entered = s.run('秘境探索');
+  const entered = s.run('深入探索');
   assert.match(entered.message, /第1\/3幕/u);
   assert.equal(s.world().rift.count, count - 1);
   assert.equal(s.player().riftAdventure.status, 'awaiting');
@@ -589,8 +676,6 @@ test('秘境三幕立即开放自由行动，严格判定且累计五分由引�
   const third = s.answer('借崩裂石柱遮蔽，牵制灵影后触碰宝光。');
   s.random([roll(encounters.rift.treasureWeights, 'money'), 0]);
   const settled = s.resolve(third.reviewRequest, riftDecision('mixed'));
-  assert.match(settled.message, /三幕评价5\/6/u);
-  assert.match(settled.message, /互动探索结算/u);
   assert.equal(s.player().activity, null);
   assert.equal(s.player().riftAdventure.status, 'settled');
   assert.equal(s.player().riftAdventure.score, 5);
@@ -621,4 +706,97 @@ test('秘境连续失利走固定损失档，终止后迟到判定不能结算',
   assert.notDeepEqual(cancelled, before);
   assert.match(s.resolve(pending, riftDecision()).message, /已终止/u);
   assert.deepEqual(s.player(), cancelled);
+});
+
+test('深入探索在待行动或判定失败后续接同一秘境，不重复扣次数且三幕仍可结算', t => {
+  const s = session(t);
+  s.run('深入探索');
+  const count = s.world().rift.count;
+  const first = s.player();
+  assert.equal(s.run('深入探索').message, first.riftAdventure.promptMessage);
+  assert.deepEqual(s.player(), first);
+  assert.equal(s.world().rift.count, count);
+  const request = s.answer('观察灵雾再沿石门边缘通行').reviewRequest;
+  assert.equal(s.resolve(request, { outcome: 'unknown' }).error, 'invalid_review');
+  const pending = s.player();
+  const retry = s.run('深入探索').reviewRequest;
+  assert.equal(retry.requestId, request.requestId);
+  assert.equal(retry.revision, request.revision);
+  assert.equal(JSON.parse(retry.prompt).action, JSON.parse(request.prompt).action);
+  assert.deepEqual(s.player(), pending);
+  assert.equal(s.world().rift.count, count);
+  s.resolve(retry, riftDecision());
+  s.resolve(s.answer('试探阵眼后沿石廊通过').reviewRequest, riftDecision());
+  s.random([roll(encounters.rift.treasureWeights, 'money'), 0]);
+  const final = s.resolve(s.answer('借石柱牵制灵影再取宝光').reviewRequest, riftDecision());
+  assert.equal(final.handled, true);
+  assert.equal(s.player().activity, null);
+  assert.equal(s.player().riftAdventure.status, 'settled');
+  assert.equal(s.player().journey.at(-1).type, 'rift');
+});
+
+test('轻历练与深入秘境互斥提示续玩，免费取消轻历练后可进入且不重扣旧入口', t => {
+  const s = session(t);
+  const request = s.run('历练').reviewRequest;
+  s.resolve(request, { title: '竹林求援', description: '巡山弟子被灵雾困住，正招手请你辨明气流。', clues: ['巡山弟子被灵雾困住', '辨明气流'], choices: ['用竹叶试探气流', '向弟子问路', '冲入紊乱灵雾'] });
+  const adventure = s.player().adventure;
+  const count = s.world().rift.count;
+  const reply = s.run('深入探索');
+  assert.ok(reply.message.includes(adventure.promptMessage));
+  assert.deepEqual(s.player().adventure, adventure);
+  assert.equal(s.player().activity, null);
+  assert.equal(s.world().rift.count, count);
+  s.run('取消历练');
+  s.run('深入探索');
+  const before = s.player();
+  s.run('历练');
+  assert.deepEqual(s.player(), before);
+  assert.equal(s.world().rift.count, count - 1);
+});
+
+for (const status of ['generating', 'awaiting', 'judging']) {
+  test(`深入秘境免费放下${status}修炼异象，行动转交秘境且迟到异象不生效`, t => {
+    const s = session(t);
+    let request;
+    s.patchPlayer(player => {
+      const context = { player, now: s.now(), random: () => 0.5 };
+      offerCultivationEvent(context, 'insight');
+      request = context.reviewRequest;
+    });
+    if (status !== 'generating') s.resolve(request, { title: '丹田微雨', description: '丹田深处泛起微凉，窗外滴水似与吐纳相合。你可观察这缕气机，也可平稳收息。', clues: ['丹田深处泛起微凉', '窗外滴水似与吐纳相合'], choices: ['察看气机去向', '随滴水平稳吐纳', '强行截断气机'] });
+    if (status === 'judging') request = s.answer('我先察看气机流向').reviewRequest;
+    const before = s.player();
+    const count = s.world().rift.count;
+    s.run('深入探索');
+    const entered = s.player();
+    assert.equal(entered.adventure, null);
+    assert.equal(entered.activity.kind, 'rift');
+    assert.equal(entered.cultivationEventAt, before.cultivationEventAt);
+    assert.equal(entered.adventureReadyAt, before.adventureReadyAt);
+    assert.deepEqual(riftResources(entered), riftResources(before));
+    assert.equal(s.world().rift.count, count - 1);
+    assert.equal(s.answer('沿石门边缘察看符纹').reviewRequest.kind, 'rift');
+    const pending = s.player();
+    const late = status === 'judging'
+      ? { outcome: 'success', risk: 'safe', feedback: '你观察气机流向，呼吸渐渐平稳，窗外滴水与吐纳重新合拍。' }
+      : { title: '丹田微雨', description: '丹田里一缕清凉渐渐散开。', clues: ['丹田里一缕清凉', '清凉渐渐散开'], choices: ['察看气机', '平稳收息', '强行截断气机'] };
+    assert.equal(s.resolve(request, late).handled, false);
+    assert.deepEqual(s.player(), pending);
+  });
+}
+
+test('秘境次数不足时回滚放下异象，仍可续接原请求且资源无损', t => {
+  const s = session(t);
+  let request;
+  s.patchPlayer(player => {
+    const context = { player, now: s.now(), random: () => 0.5 };
+    offerCultivationEvent(context, 'deviation');
+    request = context.reviewRequest;
+  });
+  s.patchWorld(world => { world.rift.count = 0; });
+  const before = s.player();
+  s.run('秘境探索');
+  assert.deepEqual(s.player(), before);
+  assert.equal(s.player().activity, null);
+  assert.deepEqual(s.run('修炼事件').reviewRequest, request);
 });

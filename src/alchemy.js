@@ -5,11 +5,12 @@ const {
   requirePlayer, safeAdd
 } = require('./rules');
 const { recognizesAlchemy } = require('./input');
+const { pillSummary } = require('./inventory');
 
 const COLLECTION_COSTS = [500, 1_000, 2_000];
 const FIRE_COSTS = [1_000, 2_000];
 const PILLS = Object.entries(data.pills).filter(([, pill]) => pill.elixir_config);
-const HELP = '炼丹：先从灵田取得药材，并从邪魔积分商店兑换炼丹炉。发送“炼丹”检测可用丹方；按返回的“配方 主药…药引…辅药…丹炉…”炼制。我的炼丹信息、升级收取等级、升级丹药控火、炼丹考核开始、炼丹考核解答 药材1数量 药材2数量 药材3数量。';
+const HELP = '炼丹：药材可由普通历练成功或险过、秘境宝藏及灵田取得，江湖至天道之上均有材料和丹方；从邪魔积分商店兑换炼丹炉。发送“炼丹”查看当前库存的推荐丹药、效果、完整材料消耗及产量，再发送“炼丹 1”或“炼丹 丹药名”炼制该组合；不会自动换用其他材料或服药。药材会消耗，丹炉可重复使用；保留“配方 主药…药引…辅药…丹炉…”手工炼制。我的炼丹信息、升级收取等级、升级丹药控火、炼丹考核开始、炼丹考核解答 药材1数量 药材2数量 药材3数量。';
 
 function herbRole(item, role) {
   if (item.kind !== 'herb') throw new GameError(`${item.name}不是药材，不能作为${role}。`);
@@ -38,14 +39,59 @@ function isBalanced(main, mainCount, catalyst, catalystCount) {
   return left.type * left.power * mainCount + right.type * right.power * catalystCount === 0;
 }
 
+function recipeRequirements(recipe) {
+  const required = new Map();
+  for (const [item, count] of [[recipe.main, recipe.mainCount], [recipe.catalyst, recipe.catalystCount], [recipe.auxiliary, recipe.auxiliaryCount]]) {
+    required.set(item.id, (required.get(item.id) ?? 0) + count);
+  }
+  return required;
+}
+
+function recipeText(recipe) {
+  return `配方 主药${recipe.main.name}${recipe.mainCount} 药引${recipe.catalyst.name}${recipe.catalystCount} 辅药${recipe.auxiliary.name}${recipe.auxiliaryCount} 丹炉${recipe.furnace.name}`;
+}
+
+function saveRecommendation(row) {
+  const recipe = row.recipe;
+  return {
+    pillId: row.pillId, mainId: recipe.main.id, mainCount: recipe.mainCount,
+    catalystId: recipe.catalyst.id, catalystCount: recipe.catalystCount,
+    auxiliaryId: recipe.auxiliary.id, auxiliaryCount: recipe.auxiliaryCount,
+    furnaceId: recipe.furnace.id
+  };
+}
+
+function loadRecommendation(row) {
+  return {
+    main: items.get(row.mainId), mainCount: row.mainCount,
+    catalyst: items.get(row.catalystId), catalystCount: row.catalystCount,
+    auxiliary: items.get(row.auxiliaryId), auxiliaryCount: row.auxiliaryCount,
+    furnace: items.get(row.furnaceId)
+  };
+}
+
+function recommendationText(row, index, player) {
+  const recipe = row.recipe;
+  const consumption = [...recipeRequirements(recipe)].map(([id, count]) => {
+    const herb = items.get(id);
+    const stock = player.inventory[id];
+    return `${herb.name}×${count}（${herb.level}，库存${stock}→${stock - count}）`;
+  }).join('、');
+  const amount = 1 + recipe.furnace.buff + player.alchemy.fireLevel;
+  return `${index + 1}. ${row.pill.name}×${amount}\n效果：${pillSummary(items.get(row.pillId), player)}；服用条件见“物品信息 ${row.pillId}”。\n消耗：${consumption}；丹炉${recipe.furnace.name}（持有${player.inventory[recipe.furnace.id]}件，不消耗）；灵石0。产量：基础1+丹炉${recipe.furnace.buff}+控火${player.alchemy.fireLevel}=${amount}枚。\n${recipeText(recipe)}`;
+}
+
 function recommendations(player) {
   const herbs = Object.entries(player.inventory)
     .filter(([id, count]) => count > 0 && items.get(id)?.kind === 'herb')
+    .sort((left, right) => items.get(right[0]).rank - items.get(left[0]).rank || left[0].localeCompare(right[0]))
     .slice(0, 25).map(([id, count]) => ({ item: items.get(id), count }));
   const furnace = Object.entries(player.inventory).map(([id, count]) => count > 0 ? items.get(id) : null)
     .filter(item => item?.kind === 'furnace').sort((a, b) => a.id.localeCompare(b.id))[0];
-  if (!herbs.length) throw new GameError('背包中没有药材，先经营灵田。');
-  if (!furnace) throw new GameError('背包中没有炼丹炉，可在邪魔积分商店兑换。');
+  const missing = [];
+  if (!herbs.length) missing.push('缺少药材：背包中没有药材，可历练、探索秘境或经营灵田');
+  if (!furnace) missing.push('缺少炼丹炉：背包中没有炼丹炉，可在邪魔积分商店兑换');
+  if (missing.length) throw new GameError(`炼丹前置缺口：\n${missing.join('\n')}。未消耗任何资源。`);
   const best = new Map();
   for (const main of herbs) {
     for (let mainCount = 1; mainCount <= Math.min(5, main.count); mainCount++) {
@@ -62,21 +108,19 @@ function recommendations(player) {
             const match = formulaFor(main.item, mainCount, auxiliary.item, auxiliaryCount);
             if (!match) continue;
             const [pillId, pill] = match;
-            const counts = new Map();
-            for (const [id, amount] of [[main.item.id, mainCount], [catalyst.item.id, catalystCount], [auxiliary.item.id, auxiliaryCount]]) {
-              counts.set(id, (counts.get(id) ?? 0) + amount);
-            }
+            const recipe = { main: main.item, mainCount, catalyst: catalyst.item, catalystCount, auxiliary: auxiliary.item, auxiliaryCount, furnace };
+            const counts = recipeRequirements(recipe);
             if ([...counts].some(([id, amount]) => (player.inventory[id] ?? 0) < amount)) continue;
             const total = mainCount + catalystCount + auxiliaryCount;
             if (!best.has(pillId) || total < best.get(pillId).total) {
-              best.set(pillId, { pill, total, text: `配方 主药${main.item.name}${mainCount} 药引${catalyst.item.name}${catalystCount} 辅药${auxiliary.item.name}${auxiliaryCount} 丹炉${furnace.name}` });
+              best.set(pillId, { pillId, pill, total, recipe });
             }
           }
         }
       }
     }
   }
-  return [...best.values()].sort((a, b) => a.pill.rank - b.pill.rank || a.total - b.total).slice(0, 12);
+  return [...best.values()].sort((a, b) => a.pill.rank - b.pill.rank || a.total - b.total || a.pillId.localeCompare(b.pillId)).slice(0, 12);
 }
 
 function parseRecipe(text) {
@@ -98,15 +142,17 @@ function makePill(player, recipe) {
   herbRole(recipe.main, '主药');
   herbRole(recipe.catalyst, '药引');
   herbRole(recipe.auxiliary, '辅药');
-  if ((player.inventory[recipe.furnace.id] ?? 0) < 1) throw new GameError(`背包中没有${recipe.furnace.name}。`);
+  const required = recipeRequirements(recipe);
+  const missing = [];
+  if ((player.inventory[recipe.furnace.id] ?? 0) < 1) missing.push(`炼丹炉${recipe.furnace.name}需要1件，持有0件`);
+  for (const [id, count] of required) {
+    const stock = player.inventory[id] ?? 0;
+    if (stock < count) missing.push(`${items.get(id).name}需要${count}株，持有${stock}株，缺${count - stock}株`);
+  }
+  if (missing.length) throw new GameError(`炼丹前置缺口：\n${missing.join('\n')}。未消耗任何资源；不会自动换料。`);
   if (!isBalanced(recipe.main, recipe.mainCount, recipe.catalyst, recipe.catalystCount)) throw new GameError('主药与药引冷热失衡，炼丹失败；未扣药材。');
   const match = formulaFor(recipe.main, recipe.mainCount, recipe.auxiliary, recipe.auxiliaryCount);
   if (!match) throw new GameError('药力与药性不满足任何丹方；未扣药材。');
-  const required = new Map();
-  for (const [item, count] of [[recipe.main, recipe.mainCount], [recipe.catalyst, recipe.catalystCount], [recipe.auxiliary, recipe.auxiliaryCount]]) {
-    required.set(item.id, (required.get(item.id) ?? 0) + count);
-  }
-  for (const [id, count] of required) if ((player.inventory[id] ?? 0) < count) throw new GameError(`背包中的${items.get(id).name}不足，需要${count}株。`);
   const [pillId, pill] = match;
   const amount = 1 + recipe.furnace.buff + player.alchemy.fireLevel;
   for (const [id, count] of required) removeItem(player, id, count);
@@ -116,7 +162,7 @@ function makePill(player, recipe) {
   const gained = pill.mix_exp * experienced;
   player.alchemy.exp = safeAdd(player.alchemy.exp, gained, '炼丹经验');
   record.count = safeAdd(record.count, amount, '炼丹记录');
-  return `炼成${pill.name}×${amount}，消耗药材${[...required].map(([id, count]) => `${items.get(id).name}×${count}`).join('、')}；获得${gained}炼丹经验。`;
+  return `炼成${pill.name}×${amount}，消耗药材${[...required].map(([id, count]) => `${items.get(id).name}×${count}（${items.get(id).level}）`).join('、')}；丹炉${recipe.furnace.name}未消耗，灵石消耗0；获得${gained}炼丹经验。丹药已放入背包，未自动服用。`;
 }
 
 function createExam(random) {
@@ -163,10 +209,14 @@ function answerExam(player, text, random) {
 
 function handleAlchemy(ctx) {
   if (!recognizesAlchemy(ctx.text)) return null;
-  if (ctx.text === '炼丹帮助' || ctx.text === '炼丹配方帮助') return HELP;
+  if (ctx.text === '炼丹帮助' || ctx.text === '炼丹配方帮助') {
+    ctx.choices = [{ label: '库存推荐', command: '炼丹' }, { label: '炼丹信息', command: '我的炼丹信息' }, { label: '背包', command: '我的背包' }];
+    return HELP;
+  }
   requirePlayer(ctx.player);
   if (ctx.text === '我的炼丹信息') {
     const records = Object.values(ctx.player.alchemy.records);
+    ctx.choices = [{ label: '库存推荐', command: '炼丹' }, { label: '背包', command: '我的背包' }, { label: '炼丹帮助', command: '炼丹帮助' }];
     return `${ctx.player.name}的炼丹信息\n药材收取等级：${ctx.player.alchemy.collectionLevel}/3\n丹药控火等级：${ctx.player.alchemy.fireLevel}/2\n炼丹经验：${ctx.player.alchemy.exp}\n考核积分：${ctx.player.alchemy.exam.points}\n${records.length ? records.map(record => `${record.name}：炼成${record.count}枚`).join('\n') : '尚无炼丹记录。'}`;
   }
   if (ctx.text === '升级收取等级' || ctx.text === '升级丹药控火') {
@@ -183,8 +233,19 @@ function handleAlchemy(ctx) {
   }
   if (ctx.text === '炼丹') {
     const rows = recommendations(ctx.player);
-    if (!rows.length) throw new GameError('当前药材无法组成丹方；继续收取不同药材后再试。');
-    return `检测到可用丹方（最多显示12种）：\n${rows.map(row => `${row.pill.name}：${row.text}`).join('\n')}`;
+    if (!rows.length) throw new GameError('本次推荐搜索未找到可用丹方（仅检查库存中按低品级优先的前25种药材、每个角色用量1～5株，主药与药引不同）；不代表所有手工配方都无解。可按“炼丹配方帮助”手工炼制，或收取更多药材后再查看。未消耗任何资源。');
+    ctx.player.alchemy.recommendations = rows.map(saveRecommendation);
+    ctx.choices = rows.map(row => ({ label: `炼制${row.pill.name}×${1 + row.recipe.furnace.buff + ctx.player.alchemy.fireLevel}`, command: recipeText(row.recipe) }));
+    return `当前库存推荐（最多12种；仅搜索低品级优先的前25种药材、各角色1～5株且主药/药引不同；药材品级与完整消耗如下，确认后才扣料）：\n${rows.map((row, index) => recommendationText(row, index, ctx.player)).join('\n\n')}\n发送“炼丹 编号”或“炼丹 丹药名”使用这次展示的组合；库存不足会一次报齐，绝不改用其他材料。也可发送上列手工配方。`;
+  }
+  const selection = ctx.text.match(/^炼丹\s+(\S+)$/u);
+  if (selection) {
+    const rows = ctx.player.alchemy.recommendations;
+    if (!rows?.length) throw new GameError('请先发送“炼丹”查看当前库存、材料品级与消耗，再按编号或丹药名选择；未消耗任何资源。');
+    const target = selection[1];
+    const row = /^\d+$/u.test(target) ? rows[positiveInteger(target, '丹方编号') - 1] : rows.find(option => items.get(option.pillId).name === target);
+    if (!row) throw new GameError('此编号或丹药名不在上次展示的推荐中，请发送“炼丹”重新查看；未消耗任何资源。');
+    return makePill(ctx.player, loadRecommendation(row));
   }
   if (ctx.text.startsWith('配方')) return makePill(ctx.player, parseRecipe(ctx.text));
   if (ctx.text === '炼丹考核开始') {
