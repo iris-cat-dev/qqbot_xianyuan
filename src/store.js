@@ -21,6 +21,8 @@ function parsePlayer(state) {
   player.journeySequence ??= 0;
   player.bank ??= null;
   player.estate ??= null;
+  player.pets ??= { activeId: null, owned: {} };
+  player.pendingDismantle ??= null;
   player.alchemy ??= { collectionLevel: 0, fireLevel: 0, exp: 0, records: {}, exam: { points: 0, current: null } };
   player.sectId ??= null;
   player.sectPosition ??= null;
@@ -51,7 +53,7 @@ function defaultWorld() {
     rift: null, riftGeneratedAt: null, bosses: [], bossGeneratedAt: null,
     market: [], nextListingId: 1, merchantMarketSeeded: false,
     sects: {}, nextSectId: 1, systemSectsSeeded: false, auction: null,
-    romance: null, romancePartners: {}
+    romance: null, romancePartners: {}, dualRequests: {}
   };
 }
 
@@ -70,6 +72,7 @@ function parseWorld(state) {
   world.auction ??= null;
   world.romance ??= null;
   world.romancePartners ??= {};
+  world.dualRequests ??= {};
   return world;
 }
 

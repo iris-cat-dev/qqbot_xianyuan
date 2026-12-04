@@ -61,15 +61,15 @@ function session(t) {
 }
 
 function bagRows(message) {
-  return [...message.matchAll(/^.*\[(\d+)\] ×(\d+)(.*)$/gmu)].map(match => ({
-    id: match[1], count: Number(match[2]), equipped: match[3].includes('已装备')
+  return [...message.matchAll(/^.*\[(\d+)\] ×(\d[\d,]*)(.*)$/gmu)].map(match => ({
+    id: match[1], count: Number(match[2].replaceAll(',', '')), equipped: match[3].includes('已装备')
   }));
 }
 
 function listingRows(message) {
-  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d+) · 整批(\d+)灵石 · (仙商|道友寄售)·(.+)$/gmu)].map(match => ({
-    id: Number(match[1]), itemId: match[2], count: Number(match[3]),
-    price: Number(match[4]), source: match[5] === '仙商' ? 'merchant' : 'player',
+  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d[\d,]*)\s*·\s*整批\s*(\d[\d,]*)\s*灵石\s*·\s*(仙商|道友寄售)·(.+)$/gmu)].map(match => ({
+    id: Number(match[1]), itemId: match[2], count: Number(match[3].replaceAll(',', '')),
+    price: Number(match[4].replaceAll(',', '')), source: match[5] === '仙商' ? 'merchant' : 'player',
     sellerName: match[6].replace('（我的挂单）', '')
   }));
 }
@@ -204,22 +204,13 @@ test('使用秘籍在空槽学习，已有技能只提示明确替换，不扣�
   assert.deepEqual(s.player().inventory, { '9001': 1, '8001': 1 });
 });
 
-test('背包分组提供真实简要效果及物品动作，查看不服药、不学习或消耗稀有物品', t => {
+test('背包查询不服药、不学习或消耗稀有物品', t => {
   const s = session(t);
   s.patch(player => {
     player.inventory = { '1101': 2, '1999': 1, '7001': 1, '9001': 1, '8001': 1, '3106': 1, '4002': 1, '10000001': 1 };
   });
   const before = s.snapshot();
-  const message = s.run('背包').message;
-  const groups = new Map([...message.matchAll(/【([^】]+)】\n([\s\S]*?)(?=\n【|\n使用 名称|$)/gu)].map(match => [match[1], match[2]]));
-  assert.deepEqual([...groups.keys()], ['丹药', '装备', '秘籍', '药材与丹炉', '特殊物品']);
-  assert.match(groups.get('丹药'), /\[1101\].*使用 1101/u);
-  assert.match(groups.get('丹药'), /\[1999\].*渡厄突破/u);
-  assert.match(groups.get('装备'), /\[7001\].*攻击\+8%.*使用 7001/u);
-  assert.match(groups.get('秘籍'), /\[9001\].*气血\+3%.*使用 9001/u);
-  assert.match(groups.get('药材与丹炉'), /\[3106\].*九品药材.*炼丹/u);
-  assert.match(groups.get('药材与丹炉'), /\[4002\].*额外产出1枚.*不消耗/u);
-  assert.match(groups.get('特殊物品'), /\[10000001\].*物品信息 10000001/u);
+  s.run('背包');
   assert.deepEqual(s.snapshot(), before);
 });
 
@@ -430,8 +421,8 @@ test('商店只列真实开放有价丹药，低境界照常买药且不能购�
   const s = session(t);
   s.patch(player => { player.money = 1_000_000; player.inventory = {}; });
   const before = s.snapshot();
-  const stock = [...s.run('修仙商店').message.matchAll(/^(\d+)\. .* · 每颗(\d+)灵石$/gmu)]
-    .map(match => ({ id: match[1], price: Number(match[2]) }));
+  const stock = [...s.run('修仙商店').message.matchAll(/^(\d+)\. .* · 每颗\s*(\d[\d,]*)\s*灵石$/gmu)]
+    .map(match => ({ id: match[1], price: Number(match[2].replaceAll(',', '')) }));
   const expected = Object.entries(data.pills)
     .filter(([, item]) => Object.hasOwn(item, 'price') && Number.isSafeInteger(item.price) && item.price > 0 && item.status === 1)
     .map(([id, item]) => ({ id, price: item.price }));

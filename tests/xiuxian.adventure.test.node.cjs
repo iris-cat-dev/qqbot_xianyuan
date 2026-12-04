@@ -120,6 +120,87 @@ test('无judge仅返回真实生成请求，重复历练稳定续接且不伪造
   assert.deepEqual(s.player(), player);
 });
 
+test('普通历练仅首次场景落地和awaiting续接出图，查询、判定及重复回执不重发', t => {
+  const s = session(t);
+  const images = [];
+  const consume = result => {
+    if (result.sceneImage) images.push(result.sceneImage);
+    return result;
+  };
+  const opened = consume(s.run('历练'));
+  consume(s.run('历练'));
+  assert.equal(images.length, 0);
+  const displayed = consume(s.resolve(opened.reviewRequest, SCENE));
+  const awaiting = s.player();
+  assert.deepEqual(images, [{
+    kind: 'adventure', adventureId: awaiting.adventure.id, revision: awaiting.adventure.revision,
+    sceneId: awaiting.adventure.scene.id, title: SCENE.title, description: SCENE.description
+  }]);
+  assert.ok(displayed.message.includes(images[0].description));
+  for (const input of ['历练结果', '我的状态', '我的背包', '历练帮助']) consume(s.run(input));
+  consume(s.resolve(opened.reviewRequest, SCENE));
+  assert.equal(images.length, 1);
+  s.reopen();
+  const resumed = consume(s.run('历练'));
+  assert.deepEqual(images[1], images[0]);
+  assert.deepEqual(resumed.choices, displayed.choices);
+  const judging = consume(s.run(resumed.choices[0].command));
+  assert.equal(JSON.parse(judging.reviewRequest.prompt).scene.id, images[0].sceneId);
+  consume(s.run('历练'));
+  consume(s.resolve(opened.reviewRequest, SCENE));
+  const settled = consume(s.resolve(judging.reviewRequest, decision()));
+  const after = s.player();
+  consume(s.resolve(judging.reviewRequest, decision('failure')));
+  consume(s.resolve(opened.reviewRequest, SCENE));
+  consume(s.run('历练结果'));
+  consume(s.run('历练'));
+  assert.equal(after.adventure.status, 'settled');
+  assert.ok(settled.message.includes(decision().feedback));
+  assert.equal(images.length, 2);
+  assert.deepEqual(s.player(), after);
+});
+
+test('取消或换场后迟到生成回执不出旧图，新历练只显示当前场景', t => {
+  const s = session(t);
+  const old = s.run('历练').reviewRequest;
+  assert.equal(s.run('取消历练').sceneImage, undefined);
+  assert.equal(s.resolve(old, SCENE).sceneImage, undefined);
+  s.advance(15 * MINUTE);
+  const current = s.run('历练').reviewRequest;
+  const before = s.player();
+  assert.equal(s.resolve(old, SCENE).handled, false);
+  assert.deepEqual(s.player(), before);
+  const shown = s.resolve(current, SCENE);
+  assert.equal(shown.sceneImage.adventureId, current.requestId);
+  assert.notEqual(shown.sceneImage.adventureId, old.requestId);
+  assert.equal(s.resolve(old, SCENE).sceneImage, undefined);
+  assert.equal(s.resolve(current, SCENE).sceneImage, undefined);
+});
+
+for (const kind of ['insight', 'deviation']) {
+  test(`修炼${kind}从生成到续接及结算始终不申请场景图片`, t => {
+    const s = session(t);
+    const request = s.offer(kind).reviewRequest;
+    assert.equal(s.run('修炼事件').sceneImage, undefined);
+    assert.equal(s.resolve(request, SCENE).sceneImage, undefined);
+    const awaiting = s.player();
+    assert.equal(awaiting.adventure.source, 'cultivation');
+    assert.equal(awaiting.adventure.status, 'awaiting');
+    const resumed = s.run('修炼事件');
+    assert.equal(resumed.sceneImage, undefined);
+    assert.ok(resumed.message.includes(SCENE.description));
+    const action = s.run(resumed.choices[0].command);
+    assert.equal(action.sceneImage, undefined);
+    assert.equal(s.run('修炼事件').sceneImage, undefined);
+    assert.equal(s.resolve(request, SCENE).sceneImage, undefined);
+    assert.equal(s.resolve(action.reviewRequest, decision()).sceneImage, undefined);
+    assert.equal(s.player().adventure.status, 'settled');
+    assert.equal(s.resolve(action.reviewRequest, decision()).sceneImage, undefined);
+    assert.equal(s.run('修炼结果').sceneImage, undefined);
+    assert.equal(s.run('修炼事件').sceneImage, undefined);
+  });
+}
+
 test('动态场景使用真实境界灵根经历，生成只叙事不发货且严格校验JSON', t => {
   const s = session(t);
   const request = s.run('历练').reviewRequest;
@@ -610,14 +691,11 @@ test('生成和行动待定期间只有续接退出，场景落定后按钮真�
 });
 
 for (const source of ['adventure', 'cultivation']) {
-  test(`${source}预览按剩余修为额度裁剪，已满后自由行动不假报收益`, t => {
+  test(`${source}剩余额度耗尽后自由行动真实结算0修为`, t => {
     const s = session(t);
     s.patch(player => { player.realm = 3; player.exp = 8993; player.hp = 8993; });
     const request = source === 'cultivation' ? s.offer('deviation').reviewRequest : s.run('历练').reviewRequest;
-    const opened = s.resolve(request, SCENE);
-    const gains = [...opened.message.matchAll(/修为\+(\d+)/gu)].map(match => Number(match[1]));
-    assert.equal(gains.length, 1);
-    assert.ok(gains.every(gain => gain === 7));
+    s.resolve(request, SCENE);
     s.advance(MINUTE);
     s.run(source === 'cultivation' ? '修炼事件' : '历练');
     assert.equal(s.player().exp, 9000);
@@ -654,7 +732,6 @@ test('结果查询只读且区分普通历练、修行异象和秘境，不把�
   const s = session(t);
   s.open();
   s.resolve(s.run('1').reviewRequest, decision());
-  const ordinaryFact = s.player().journey.at(-1);
   s.resolve(s.offer('insight').reviewRequest, { title: '灵息回响', description: '一缕灵息沿旧路回流，呼吸间有温和的回响。', clues: ['灵息沿旧路回流', '呼吸间有温和的回响'], choices: ['随灵息吐纳', '察看窗外灵光', '强行截断回流'] });
   s.resolve(s.run('1').reviewRequest, decision());
   s.patch(player => { player.riftAdventure = { status: 'settled', lastMessage: '旧秘境归来' }; });
@@ -664,7 +741,6 @@ test('结果查询只读且区分普通历练、修行异象和秘境，不把�
   const cultivationQuery = s.run('修炼结果');
   assert.equal(ordinaryQuery.reviewRequest, undefined);
   assert.equal(cultivationQuery.reviewRequest, undefined);
-  assert.ok(ordinaryQuery.message.includes(String(ordinaryFact.moneyGain)));
   assert.equal(cultivationQuery.message.includes('灵石+'), false);
   assert.equal(ordinaryQuery.message.includes('旧秘境归来'), false);
   assert.equal(cultivationQuery.message.includes('旧秘境归来'), false);

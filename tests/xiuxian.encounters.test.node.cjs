@@ -11,6 +11,7 @@ const { data, items, stats, dayKey, MINUTE, playerRank } = require('../src/rules
 const encounters = require('../data/encounter-data.json');
 const { offerCultivationEvent } = require('../src/adventure');
 const { fight, playerFighter, bossFighter } = require('../src/combat');
+const { RIFT_STORY_IDS } = require('../src/rift-stories');
 
 const DAY = 24 * 60 * MINUTE;
 const BOSS_INTERVAL = encounters.boss.intervalMinutes * MINUTE;
@@ -35,7 +36,8 @@ function session(t, start = '2026-11-13T01:00:00Z') {
   let now = Date.parse(start);
   let values = [];
   let fallback = 0.5;
-  const game = createGame({ databasePath, now: () => now, random: () => values.length ? values.shift() : fallback });
+  const options = { databasePath, now: () => now, random: () => values.length ? values.shift() : fallback };
+  let game = createGame(options);
   t.after(() => { game.close(); rmSync(directory, { recursive: true, force: true }); });
   function withStore(action) {
     const store = openStore(databasePath);
@@ -73,6 +75,7 @@ function session(t, start = '2026-11-13T01:00:00Z') {
       });
     },
     random(next, defaultValue = 0.5) { values = [...next]; fallback = defaultValue; },
+    reopen() { game.close(); game = createGame(options); },
     advance(milliseconds) { now += milliseconds; },
     setTime(value) { now = Date.parse(value); },
     now() { return now; }
@@ -590,6 +593,15 @@ test('积分查询不消耗，唯一商品兑换精确余额且不足或其他�
   unchanged(s, () => s.run('积分兑换1'));
 });
 
+function assertBossDisplay(message, challenge) {
+  const value = text => Number(text.replaceAll(',', ''));
+  const vitals = [...message.matchAll(/气血\s*([\d,]+)\s*\/\s*([\d,]+)/gu)]
+    .map(match => [value(match[1]), value(match[2])]);
+  const attacks = [...message.matchAll(/攻击\s*([\d,]+)/gu)].map(match => value(match[1]));
+  assert.ok(vitals.some(([hp, maxHp]) => hp === challenge.hp && maxHp === challenge.maxHp));
+  assert.ok(attacks.includes(challenge.attack));
+}
+
 for (const [playerRealm, playerExp, bossRealm] of [[0, 1499, 0], [3, 8572, 0], [3, 8572, 4]]) {
   test(`玩家境界${playerRealm}对邪魔${bossRealm}的列表、原公式和三种伤害单位一致`, t => {
     const s = session(t);
@@ -605,8 +617,7 @@ for (const [playerRealm, playerExp, bossRealm] of [[0, 1499, 0], [3, 8572, 0], [
     const before = s.player();
     const expected = fight(playerFighter(before), bossFighter(challenge), () => 0.5);
     const listing = s.run('邪魔查询');
-    assert.ok(listing.message.includes(`${challenge.hp}/${challenge.maxHp}`));
-    assert.ok(listing.message.includes(String(challenge.attack)));
+    assertBossDisplay(listing.message, challenge);
     const result = s.run('讨伐邪魔 1');
     const after = s.player();
     const killed = expected.winner === 'attacker';
@@ -623,31 +634,9 @@ for (const [playerRealm, playerExp, bossRealm] of [[0, 1499, 0], [3, 8572, 0], [
       assert.equal(s.world().bosses[0].hp, bossHp);
       assert.equal(s.world().bosses[0].attack, original.attack);
     }
-    assert.ok(result.message.includes(`${challenge.hp}/${challenge.maxHp}`));
+    assertBossDisplay(result.message, challenge);
   });
 }
-
-test('秘境自由回答不执行帮助、结果或历练命令', t => {
-  for (const text of ['修仙帮助', '历练结果', '历练']) {
-    const s = session(t);
-    s.run('深入探索');
-    const before = s.player();
-    const count = s.world().rift.count;
-    const result = s.answer(text);
-    const pending = s.player();
-    assert.equal(pending.riftAdventure.status, 'judging', text);
-    assert.equal(pending.riftAdventure.pendingAction, text);
-    assert.equal(pending.riftAdventure.id, before.riftAdventure.id);
-    assert.equal(pending.adventure, null);
-    assert.deepEqual(riftResources(pending), riftResources(before));
-    assert.equal(s.world().rift.count, count);
-    s.resolve(result.reviewRequest, riftDecision());
-    const continued = s.player().riftAdventure;
-    assert.equal(continued.status, 'awaiting');
-    assert.equal(continued.round, 1);
-    assert.equal(continued.history[0].action, text);
-  }
-});
 
 test('秘境三幕立即开放自由行动，严格判定且累计五分由引擎发放宝藏', t => {
   const s = session(t);
@@ -799,4 +788,245 @@ test('秘境次数不足时回滚放下异象，仍可续接原请求且资源�
   assert.deepEqual(s.player(), before);
   assert.equal(s.player().activity, null);
   assert.deepEqual(s.run('修炼事件').reviewRequest, request);
+});
+
+function assertRiftDisplay(s, result) {
+  const adventure = s.player().riftAdventure;
+  assert.equal(adventure.status, 'awaiting');
+  assert.deepEqual(result.sceneImage, {
+    kind: 'rift', adventureId: adventure.id, sceneId: adventure.scene.id, round: adventure.round,
+    title: adventure.scene.title, description: adventure.scene.description
+  });
+  assert.ok(result.message.includes(adventure.scene.title));
+  assert.ok(result.message.includes(adventure.scene.description));
+  assert.equal(new Set(adventure.scene.choices).size, 3);
+  for (const choice of result.choices) {
+    assert.ok(Array.from(choice.label).length <= 10);
+    assert.doesNotMatch(choice.label, /正确|安全|收益|保证/u);
+  }
+}
+
+test('所有真实故事及成败分支展示三行动，按钮、编号和完整标签送入同一判定', t => {
+  const visited = new Set();
+  for (let story = 0; story < RIFT_STORY_IDS.length; story++) {
+    for (const outcome of ['success', 'mixed', 'failure']) {
+      const s = session(t);
+      s.random([(story + 0.5) / RIFT_STORY_IDS.length, 0.2, 0.8]);
+      let display = s.run('深入探索');
+      assert.equal(s.player().riftAdventure.storyId, RIFT_STORY_IDS[story]);
+      for (let round = 0; round < 3; round++) {
+        assertRiftDisplay(s, display);
+        visited.add(display.sceneImage.sceneId);
+        const index = (story + round) % 3;
+        const shown = display.choices[index];
+        const before = riftResources(s.player());
+        const request = s.run(round === 0 ? shown.command : round === 1 ? String(index + 1) : shown.label).reviewRequest;
+        assert.equal(request.kind, 'rift');
+        const facts = JSON.parse(request.prompt);
+        assert.equal(facts.action, shown.label);
+        assert.equal(facts.scene.id, display.sceneImage.sceneId);
+        assert.equal(facts.scene.description, display.sceneImage.description);
+        assert.deepEqual(riftResources(s.player()), before);
+        display = s.resolve(request, riftDecision(outcome));
+        assert.equal(s.player().riftAdventure.history.at(-1).action, shown.label);
+        if (round < 2) assert.deepEqual(riftResources(s.player()), before);
+        else {
+          assert.equal(s.player().riftAdventure.status, 'settled');
+          assert.equal(s.player().riftAdventure.score, ({ success: 2, mixed: 1, failure: 0 })[outcome] * 3);
+          assert.equal(display.sceneImage, undefined);
+        }
+      }
+    }
+  }
+  assert.equal(visited.size, RIFT_STORY_IDS.length * 7);
+});
+
+test('场景动作只在新幕打乱一次，同题不同排列可执行，重开数据库与续接编号稳定', t => {
+  const a = session(t);
+  const b = session(t);
+  a.random([0, 0, 0]); b.random([0, 0.999999, 0.999999]);
+  const first = a.run('深入探索');
+  const second = b.run('深入探索');
+  assert.equal(first.sceneImage.sceneId, second.sceneImage.sceneId);
+  const labels = first.choices.map(choice => choice.label);
+  const otherLabels = second.choices.map(choice => choice.label);
+  assert.notDeepEqual(labels, otherLabels);
+  assert.deepEqual(new Set(labels), new Set(otherLabels));
+  a.random([], 0.999999); a.reopen();
+  assert.deepEqual(a.run('深入探索').choices, first.choices);
+  const request = a.run('1').reviewRequest;
+  assert.equal(JSON.parse(request.prompt).action, labels[0]);
+  const alternate = b.run('1').reviewRequest;
+  assert.equal(JSON.parse(alternate.prompt).action, otherLabels[0]);
+  assert.notEqual(JSON.parse(request.prompt).action, JSON.parse(alternate.prompt).action);
+});
+
+test('每个展示动作的按钮与自由短句在三种判定下给出相同结算，不内置正确位置', t => {
+  for (let index = 0; index < 3; index++) {
+    for (const outcome of ['success', 'mixed', 'failure']) {
+      const button = session(t);
+      const free = session(t);
+      const a = button.run('深入探索');
+      const b = free.run('深入探索');
+      assert.deepEqual(a.choices.map(choice => choice.label), b.choices.map(choice => choice.label));
+      let first;
+      for (let round = 0; round < 3; round++) {
+        const display = round === 0 ? a : button.run('深入探索');
+        const label = display.choices[index].label;
+        const chosen = button.run(display.choices[index].command).reviewRequest;
+        const written = free.run(`秘境行动 ${label}`).reviewRequest;
+        assert.deepEqual(JSON.parse(chosen.prompt), JSON.parse(written.prompt));
+        if (round === 0) first = chosen;
+        button.random([], 0.5); free.random([], 0.5);
+        const chosenResult = button.resolve(chosen, riftDecision(outcome));
+        const freeResult = free.resolve(written, riftDecision(outcome));
+        assert.equal(chosenResult.message, freeResult.message);
+        assert.deepEqual(riftResources(button.player()), riftResources(free.player()));
+        assert.equal(button.player().riftAdventure.score, free.player().riftAdventure.score);
+        assert.deepEqual(button.player().riftAdventure.history, free.player().riftAdventure.history);
+      }
+      const settled = button.player();
+      const replay = button.resolve(first, riftDecision('success'));
+      assert.equal(replay.sceneImage, undefined);
+      assert.equal(replay.choices, undefined);
+      assert.deepEqual(button.player(), settled);
+    }
+  }
+});
+
+test('第四及非法编号不变成行动，普通聊天和其他玩法不抢秘境，judging只续接原动作', t => {
+  const s = session(t);
+  const display = s.run('深入探索');
+  const before = s.player();
+  for (const input of ['4', '0', '-1', '1.5', '99']) {
+    assert.equal(s.run(input).handled, false);
+    assert.equal(s.answer(input).reviewRequest, undefined);
+    assert.equal(s.run(`秘境行动 ${input}`).reviewRequest, undefined);
+    assert.deepEqual(s.player(), before);
+  }
+  for (const input of ['今天吃什么', '我在用电脑', '你看天气了吗']) assert.equal(s.run(input).handled, false);
+  for (const input of ['状态', '我的背包', '秘境帮助', '秘境查询', '我的积分']) {
+    const result = s.answer(input);
+    assert.equal(result.handled, true);
+    assert.equal(result.reviewRequest, undefined);
+    assert.equal(result.sceneImage, undefined);
+    assert.deepEqual(s.player().riftAdventure, before.riftAdventure);
+  }
+  const action = '先停步辨认门上锁纹，再向守门者问路';
+  const request = s.run(`秘境行动 ${action}`).reviewRequest;
+  assert.equal(JSON.parse(request.prompt).action, action);
+  const pending = s.player();
+  const retry = s.answer('改成强闯铜门');
+  assert.deepEqual(retry.reviewRequest, request);
+  assert.equal(retry.sceneImage, undefined);
+  assert.ok(retry.choices.every(choice => !/^秘境行动/u.test(choice.command)));
+  assert.equal(s.run(display.choices[0].command).reviewRequest, undefined);
+  assert.deepEqual(s.player(), pending);
+  const query = s.answer('我的背包');
+  assert.equal(query.reviewRequest, undefined);
+  assert.deepEqual(s.player(), pending);
+});
+
+test('场景按钮绑定玩家、群、冒险与幕数，旧按钮不能替新幕或重开冒险行动', t => {
+  const s = session(t);
+  s.run('我要修仙', 'b');
+  const old = s.run('深入探索');
+  s.run('深入探索', 'b');
+  const owner = s.player();
+  const other = s.player('b');
+  assert.equal(s.run(old.choices[0].command, 'b').reviewRequest, undefined);
+  assert.equal(s.run(old.choices[0].command, 'a', 'other-group').reviewRequest, undefined);
+  assert.deepEqual(s.player(), owner);
+  assert.deepEqual(s.player('b'), other);
+  for (const command of [
+    old.choices[0].command.replace(/1$/u, '4'),
+    `秘境行动 ${old.sceneImage.adventureId} -1 1`,
+    `秘境行动 ${old.sceneImage.adventureId} 0.5 1`,
+    `秘境行动 ${old.sceneImage.adventureId} 0`
+  ]) {
+    assert.equal(s.run(command).reviewRequest, undefined);
+    assert.deepEqual(s.player(), owner);
+  }
+  const request = s.run(old.choices[0].command).reviewRequest;
+  s.resolve(request, riftDecision('mixed'));
+  const next = s.player();
+  assert.equal(s.run(old.choices[1].command).reviewRequest, undefined);
+  assert.deepEqual(s.player(), next);
+  s.run('秘境探索终止');
+  const restarted = s.run('深入探索');
+  assert.notEqual(restarted.sceneImage.adventureId, old.sceneImage.adventureId);
+  const current = s.player();
+  assert.equal(s.run(old.choices[2].command).reviewRequest, undefined);
+  assert.deepEqual(s.player(), current);
+});
+
+test('旧在途题面只补建议，重开数据库保持编号、历史、计数与资产，judging保留原动作', t => {
+  const s = session(t);
+  s.run('深入探索');
+  const first = s.answer('沿可见地势试探').reviewRequest;
+  s.resolve(first, riftDecision('mixed'));
+  s.patchPlayer(player => {
+    player.riftAdventure.scene = { id: 'ward', title: '残阵岔路', description: '前路被残缺禁阵截断，左侧石廊传来水声，阵眼忽明忽暗。' };
+    player.riftAdventure.promptMessage = '旧版题面';
+  });
+  const old = s.player();
+  const count = s.world().rift.count;
+  s.reopen();
+  const resumed = s.run('深入探索');
+  assertRiftDisplay(s, resumed);
+  const migrated = s.player();
+  const { choices, ...scene } = migrated.riftAdventure.scene;
+  assert.deepEqual(scene, old.riftAdventure.scene);
+  for (const key of ['id', 'revision', 'round', 'maxRounds', 'score', 'history', 'receipts', 'pendingAction']) {
+    assert.deepEqual(migrated.riftAdventure[key], old.riftAdventure[key]);
+  }
+  assert.deepEqual(riftResources(migrated), riftResources(old));
+  assert.equal(s.world().rift.count, count);
+  s.reopen();
+  assert.deepEqual(s.run('深入探索'), resumed);
+  assert.deepEqual(s.player(), migrated);
+  const request = s.run('2').reviewRequest;
+  assert.equal(JSON.parse(request.prompt).action, choices[1]);
+  assert.deepEqual(JSON.parse(request.prompt).scene, migrated.riftAdventure.scene);
+  s.reopen();
+  const pending = s.player();
+  assert.deepEqual(s.run('深入探索').reviewRequest, request);
+  assert.deepEqual(s.player(), pending);
+});
+
+test('场景保留帮助退出入口，元数据不随回执、查询或退出附带', t => {
+  const s = session(t);
+  const entered = s.run('深入探索');
+  assertRiftDisplay(s, entered);
+  assert.ok(entered.choices.some(choice => choice.command === '秘境帮助'));
+  assert.ok(entered.choices.some(choice => choice.command === '秘境探索终止'));
+  const resumed = s.run('深入探索');
+  assertRiftDisplay(s, resumed);
+  const help = s.run('秘境帮助');
+  assert.equal(help.sceneImage, undefined);
+  const request = s.run(entered.choices[0].command).reviewRequest;
+  const next = s.resolve(request, riftDecision());
+  assertRiftDisplay(s, next);
+  const before = s.player();
+  const repeated = s.resolve(request, riftDecision('failure'));
+  assert.equal(repeated.message, next.message);
+  assert.equal(repeated.sceneImage, undefined);
+  assert.equal(repeated.choices, undefined);
+  assert.deepEqual(s.player(), before);
+  for (const input of ['秘境查询', '我的状态', '我的背包', '秘境帮助']) assert.equal(s.run(input).sceneImage, undefined);
+  assert.equal(s.run('秘境探索终止').sceneImage, undefined);
+});
+
+test('自由文本按200字边界原样送判定，超长不推进秘境也不出场景图', t => {
+  const s = session(t);
+  s.run('深入探索');
+  const before = s.player();
+  const rejected = s.answer('察'.repeat(201));
+  assert.equal(rejected.reviewRequest, undefined);
+  assert.equal(rejected.sceneImage, undefined);
+  assert.deepEqual(s.player(), before);
+  const action = '察'.repeat(200);
+  const accepted = s.answer(`  ${action}  `);
+  assert.equal(JSON.parse(accepted.reviewRequest.prompt).action, action);
+  assert.equal(s.player().riftAdventure.revision, before.riftAdventure.revision + 1);
 });

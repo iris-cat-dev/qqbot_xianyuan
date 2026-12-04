@@ -6,6 +6,7 @@ const {
 } = require('./rules');
 const { recognizesAlchemy } = require('./input');
 const { pillSummary } = require('./inventory');
+const { heading, joinSections } = require('./output');
 
 const COLLECTION_COSTS = [500, 1_000, 2_000];
 const FIRE_COSTS = [1_000, 2_000];
@@ -236,7 +237,7 @@ function handleAlchemy(ctx) {
     if (!rows.length) throw new GameError('本次推荐搜索未找到可用丹方（仅检查库存中按低品级优先的前25种药材、每个角色用量1～5株，主药与药引不同）；不代表所有手工配方都无解。可按“炼丹配方帮助”手工炼制，或收取更多药材后再查看。未消耗任何资源。');
     ctx.player.alchemy.recommendations = rows.map(saveRecommendation);
     ctx.choices = rows.map(row => ({ label: `炼制${row.pill.name}×${1 + row.recipe.furnace.buff + ctx.player.alchemy.fireLevel}`, command: recipeText(row.recipe) }));
-    return `当前库存推荐（最多12种；仅搜索低品级优先的前25种药材、各角色1～5株且主药/药引不同；药材品级与完整消耗如下，确认后才扣料）：\n${rows.map((row, index) => recommendationText(row, index, ctx.player)).join('\n\n')}\n发送“炼丹 编号”或“炼丹 丹药名”使用这次展示的组合；库存不足会一次报齐，绝不改用其他材料。也可发送上列手工配方。`;
+    return joinSections(heading('🧪', '炼丹推荐'), '当前库存最多展示12种；确认后才扣料。', rows.map((row, index) => recommendationText(row, index, ctx.player)).join('\n\n'), '“炼丹 编号”或“炼丹 丹药名”使用此次组合；库存不足整笔拒绝，不改用其他材料。也可发送上列手工“配方”。');
   }
   const selection = ctx.text.match(/^炼丹\s+(\S+)$/u);
   if (selection) {

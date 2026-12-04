@@ -32,10 +32,10 @@ function session(t) {
 test('解析普通命令及未知文本不创建玩家、不刷新世界、不调用时钟或随机数', t => {
   const s = session(t);
   const before = s.snapshot();
-  for (const text of ['我要修仙', '修仙签到', '/秘境查询', '使用 1101 0', '悬赏令接取4', '仙缘查询', '表白苏姗姗']) {
+  for (const text of ['我要修仙', '修仙签到', '/秘境查询', '使用 1101 0', '悬赏令接取4', '仙缘查询', '表白苏姗姗', '灵宠商店', '喂养灵宠 qingling 0']) {
     assert.ok(s.game.parseInput(s.event(text)));
   }
-  for (const text of ['普通聊天', '今天吃什么', '使用电脑查资料', '查询天气', '购买建议有哪些', '切磋一下想法', '改名字好吗']) {
+  for (const text of ['普通聊天', '今天吃什么', '使用电脑查资料', '查询天气', '购买建议有哪些', '切磋一下想法', '改名字好吗', '灵宠很可爱', '灵宠出战以后会怎样']) {
     assert.equal(s.game.parseInput(s.event(text)), null);
     assert.equal(s.game.handleCommand(s.event(text)).handled, false);
   }

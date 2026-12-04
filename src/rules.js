@@ -4,6 +4,7 @@
 const data = require('../data/data.json');
 const herbs = require('../data/herbs.json');
 const furnaces = require('../data/furnaces.json');
+const { activePetBonuses } = require('./pet-data');
 data.herbs = herbs;
 data.furnaces = furnaces;
 
@@ -84,12 +85,17 @@ function stats(player) {
   const technique = items.get(player.equipment.technique);
   const weapon = items.get(player.equipment.weapon);
   const armor = items.get(player.equipment.armor);
+  const pet = activePetBonuses(player);
+  const maxHp = Math.floor(player.exp * (1 + (technique?.hpbuff ?? 0)));
+  const maxMp = Math.floor(Math.floor(player.exp / 2) * (1 + (technique?.mpbuff ?? 0)));
+  const attack = Math.floor((Math.floor(player.exp / 10) + player.attackBonus) * (1 + (technique?.atkbuff ?? 0) + (weapon?.atk_buff ?? 0) + (player.attackPractice ?? 0) * 0.04));
+  const defense = armor?.def_buff ?? 0;
   return {
-    maxHp: Math.floor(player.exp * (1 + (technique?.hpbuff ?? 0))),
-    maxMp: Math.floor(Math.floor(player.exp / 2) * (1 + (technique?.mpbuff ?? 0))),
-    attack: Math.floor((Math.floor(player.exp / 10) + player.attackBonus) * (1 + (technique?.atkbuff ?? 0) + (weapon?.atk_buff ?? 0) + (player.attackPractice ?? 0) * 0.04)),
+    maxHp: Math.floor(maxHp * (1 + pet.hpRate)),
+    maxMp: Math.floor(maxMp * (1 + pet.mpRate)),
+    attack: attack + (pet.attackRate ? Math.max(pet.attackMin, Math.floor(attack * pet.attackRate)) : 0),
     crit: Math.min(101, Math.floor((weapon ? weapon.crit_buff : 0.01) * 100) + 1) / 101,
-    defense: armor?.def_buff ?? 0,
+    defense: pet.defenseRate ? 1 - (1 - defense) * (1 - pet.defenseRate) : defense,
     efficiency: player.root.speed * data.realms[player.realm].speed * (1 + (technique?.ratebuff ?? 0)),
     power: Math.floor(player.exp * player.root.speed * data.realms[player.realm].speed)
   };

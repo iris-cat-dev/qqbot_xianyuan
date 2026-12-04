@@ -6,6 +6,7 @@ const { recordJourney } = require('./journey');
 const { grantRealmLoot, formatLoot } = require('./loot');
 const { exactObject, boundedText, InvalidReviewError } = require('./review');
 const { getAdventureStory, pickAdventureStory, pickCultivationStory } = require('./stories');
+const { formatNumber, heading, section, joinSections } = require('./output');
 
 const COOLDOWN = 15 * MINUTE;
 const ACTIVE = ['generating', 'awaiting', 'judging'];
@@ -188,18 +189,38 @@ function scenePrompt(player, adventure) {
   const risky = adventure.options[1];
   const cultivation = adventure.source === 'cultivation';
   const title = cultivation ? adventure.cultivationKind === 'insight' ? '心有所感' : '走火入魔征兆' : '历练';
-  const expText = amount => previewExp(player, amount) === 0 ? '修为已满（本次+0）' : `可得修为+${previewExp(player, amount)}`;
-  const reward = option => `${expText(option.expGain)}${cultivation ? '' : `、灵石+${option.moneyGain}`}`;
-  const lootPreview = cultivation ? '' : '成功或险过另得药材×1，按结算时境界取可用最近档；失败或取消不发药材。江湖为凡品，最高境界有天道药材。\n';
-  if (adventure.scene.choices) {
-    return `【${title}·${adventure.scene.title}】${adventure.scene.description}\n可点选眼前动作、回复对应编号，或用200字以内的短句自由行动。行动须回应眼前目标与可见线索，安全行事也可能无功而返。\n本次最多${reward(risky)}；仅有部分进展${cultivation ? '按修行进展结算' : '所得为稳妥成事的一半'}，未成事${cultivation ? '只得少量修为' : '不得修为、灵石或药材'}。只有主动触犯已展示的危险才可能受伤，最多损失${risky.maxHpLoss}气血，至少留1气血，不扣修为或灵石。\n${lootPreview}${cultivation ? '“修炼事件”续接；“继续修炼”放下，不伤身、不停修行。' : '“取消历练”免费退出；每人15分钟一次。'}修为按当前剩余额度预览，结算时仍受上限限制。`;
-  }
-  return `【${title}·${adventure.scene.title}】${adventure.scene.description}\n你准备怎么做？回一句行动即可；主动冒险最多损失${risky.maxHpLoss}气血，不扣修为或灵石。\n快捷：1稳妥（${reward(safe)}，无伤）；2冒险（${risky.successRate}%成功，${reward(risky)}，失败${expText(risky.failureExpGain)}）。\n${lootPreview}${cultivation ? '“修炼事件”续接；“继续修炼”放下，不伤身、不停修行。' : '“取消历练”免费退出；每人15分钟一次。'}修为按当前剩余额度预览，结算时仍受上限限制。`;
+  const expText = amount => `修为+${formatNumber(previewExp(player, amount))}`;
+  const reward = option => `${expText(option.expGain)}${cultivation ? '' : `、灵石+${formatNumber(option.moneyGain)}`}`;
+  const dynamic = Boolean(adventure.scene.choices);
+  const mixed = { expGain: dynamic && !cultivation ? Math.floor(safe.expGain / 2) : safe.expGain,
+    moneyGain: dynamic && !cultivation ? Math.floor(safe.moneyGain / 2) : safe.moneyGain };
+  const failureExp = dynamic && !cultivation ? 0 : risky.failureExpGain;
+  const action = dynamic
+    ? '点选当前动作、回复对应编号，或用200字以内短句自由行动。'
+    : '回复200字以内的行动，或点选：1稳妥；2冒险。';
+  const rewards = dynamic
+    ? `- 成事：最多${reward(risky)}。\n- 部分进展：${reward(mixed)}。\n- 未成事：${expText(failureExp)}${cultivation ? '' : '、灵石+0'}。`
+    : `- 稳妥：${reward(safe)}，无伤。\n- 冒险：${risky.successRate}%成功，${reward(risky)}；失败${expText(failureExp)}${cultivation ? '' : '、灵石+0'}。\n- 自由行动部分进展：${reward(mixed)}。`;
+  return joinSections(
+    `${heading('🧭', `${title}·${adventure.scene.title}`)}\n\n${adventure.scene.description}`,
+    section('🎯', '行动', action),
+    section('🎁', '奖励', `${rewards}${cultivation ? '' : '\n- 成事或部分进展另得药材×1；失败、取消不发药材。'}`),
+    section('⚠️', '风险', `${dynamic ? '只有主动触犯已展示的危险才可能受伤' : '主动冒险可能受伤'}，最多损失${formatNumber(risky.maxHpLoss)}气血，至少留1气血；不扣修为或灵石。`),
+    section('🚪', cultivation ? '放下 / 续接' : '退出 / 间隔', cultivation
+      ? '“修炼事件”续接；“继续修炼”免费放下，不伤身、不停修行。'
+      : `“取消历练”免费退出，不重置间隔；每人${COOLDOWN / MINUTE}分钟一次。`)
+  );
 }
 
 function resumeScene(context, adventure) {
   adventure.promptMessage = scenePrompt(context.player, adventure);
   adventure.lastMessage = adventure.promptMessage;
+  if (adventure.source === 'adventure') {
+    context.sceneImage = {
+      kind: 'adventure', adventureId: adventure.id, revision: adventure.revision, sceneId: adventure.scene.id,
+      title: adventure.scene.title, description: adventure.scene.description
+    };
+  }
   return adventure.promptMessage;
 }
 

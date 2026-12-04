@@ -82,8 +82,8 @@ function merchants(world) {
 }
 
 function rows(message) {
-  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d+) · 整批(\d+)灵石 · (仙商|道友寄售)·(.+)$/gmu)].map(match => ({
-    id: Number(match[1]), itemId: match[2], count: Number(match[3]), price: Number(match[4]),
+  return [...message.matchAll(/^(\d+)\. .*\[(\d+)\] ×(\d[\d,]*)\s*·\s*整批\s*(\d[\d,]*)\s*灵石\s*·\s*(仙商|道友寄售)·(.+)$/gmu)].map(match => ({
+    id: Number(match[1]), itemId: match[2], count: Number(match[3].replaceAll(',', '')), price: Number(match[4].replaceAll(',', '')),
     source: match[5] === '仙商' ? 'merchant' : 'player'
   }));
 }

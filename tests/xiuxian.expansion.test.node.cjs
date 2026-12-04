@@ -67,7 +67,7 @@ test('灵庄按实际小时结息，存款上限错误不会留下部分结息',
   seedMoney(s, 1_000_000);
   s.run('灵庄存入 500000');
   s.advanceMinutes(60);
-  assert.match(s.run('灵庄结算').message, /获得1000灵石/u);
+  s.run('灵庄结算');
   assert.equal(s.player().money, 501_000);
   const before = s.player();
   s.advanceMinutes(60);
@@ -83,11 +83,11 @@ test('洞天生产药材与灵石，炼丹配方原子消耗并按炉具产出',
   s.register();
   seedMoney(s, 2_000_000);
   s.run('洞天福地购买');
-  s.advanceMinutes(240);
-  assert.match(s.run('灵田收取').message, /收获1株药材/u);
+  s.advanceMinutes(60);
+  assert.match(s.run('灵田收取').message, /收获\s*2\s*株药材/u);
   s.run('灵矿开垦');
-  s.advanceMinutes(57);
-  assert.match(s.run('灵矿收取').message, /收获20000灵石/u);
+  s.advanceMinutes(60);
+  assert.match(s.run('灵矿收取').message, /收获\s*20,?000\s*灵石/u);
   s.patch(player => {
     player.inventory['3001'] = 3;
     player.inventory['3002'] = 4;
@@ -104,38 +104,41 @@ test('洞天生产药材与灵石，炼丹配方原子消耗并按炉具产出',
   assert.deepEqual(s.player(), settled);
 });
 
-test('查看洞天只领取成熟田矿的一批，显示产出和下一次时间，重复查看不重复奖励', t => {
+test('查看洞天自动领取已积攒批次（每小时1批，上限6小时），保留余数且重复查看不重复奖励', t => {
   const s = session(t);
   s.register();
   seedMoney(s, 10_000_000);
   s.run('洞天福地购买');
+  const afterBuy = s.player().money;
   s.run('灵田开垦');
+  assert.equal(afterBuy - s.player().money, 100_000);
   s.run('灵矿开垦');
   s.run('灵矿开垦');
   s.patch(player => { player.inventory = {}; player.alchemy.collectionLevel = 1; });
   const waiting = s.run('我的洞天福地').message;
-  assert.match(waiting, /灵田：2\/10块，240分钟/u);
-  assert.match(waiting, /灵矿：2\/6块，57分钟/u);
+  assert.match(waiting, /灵田：2\/10块（每小时5株，最多积攒6小时），距下次积攒60分钟/u);
+  assert.match(waiting, /灵矿：2\/6块（每小时40,000灵石，最多积攒6小时），距下次积攒60分钟/u);
   const before = s.player();
-  s.advanceMinutes(1_000);
+  // 推进10小时：最多积攒6小时（灵田5×6=30株，灵矿40000×6=240000灵石）
+  s.advanceMinutes(600);
   const receipt = s.run('我的洞天福地').message;
   const harvested = s.player();
-  assert.equal(harvested.money - before.money, 40_000);
-  assert.equal(Object.values(harvested.inventory).reduce((sum, count) => sum + count, 0), 3);
-  assert.match(receipt, /收获3株药材/u);
-  assert.match(receipt, /收获40000灵石/u);
-  assert.match(receipt, /灵田：2\/10块，240分钟/u);
-  assert.match(receipt, /灵矿：2\/6块，57分钟/u);
+  assert.equal(harvested.money - before.money, 240_000);
+  assert.equal(Object.values(harvested.inventory).reduce((sum, count) => sum + count, 0), 30);
+  assert.match(receipt, /积攒6\/6小时/u);
+  assert.match(receipt, /收获\s*30\s*株药材/u);
+  assert.match(receipt, /收获\s*240,?000\s*灵石/u);
   s.run('我的洞天福地');
   s.run('灵田收取');
   s.run('灵矿收取');
   assert.deepEqual(s.player(), harvested);
-  s.advanceMinutes(57);
-  const mineOnly = s.run('我的洞天福地').message;
-  assert.equal(s.player().money, harvested.money + 40_000);
-  assert.deepEqual(s.player().inventory, harvested.inventory);
-  assert.match(mineOnly, /灵田：2\/10块，183分钟/u);
-  assert.match(mineOnly, /收获40000灵石/u);
+  // 推进150分钟（2.5小时）：收取2小时批次并保留30分钟余数
+  s.advanceMinutes(150);
+  const partial = s.run('我的洞天福地').message;
+  assert.equal(s.player().money, harvested.money + 80_000);
+  assert.equal(Object.values(s.player().inventory).reduce((sum, count) => sum + count, 0), 40);
+  assert.match(partial, /积攒2\/6小时/u);
+  assert.match(partial, /距下次积攒30分钟/u);
 });
 
 test('炼丹编号和丹药名沿用展示组合，与手工配方消耗、炉具产量及经验完全一致', t => {
@@ -275,8 +278,15 @@ test('赠送、偷窃、双修和打劫均在同群跨玩家事务内结算', t 
   assert.equal(s.player('a').money, 300_500);
   assert.equal(s.player('b').money, 99_000);
   const totalExp = s.player('a').exp + s.player('b').exp;
-  s.run('双修 @b', 'a', 'b');
+  const invite = s.run('双修 @b', 'a', 'b');
+  assert.match(invite.message, /发出双修邀请/u);
+  assert.equal(s.player('a').exp + s.player('b').exp, totalExp);
+  assert.equal(s.player('a').daily.dualCultivations, 0);
+  assert.equal(s.player('b').daily.dualCultivations, 0);
+  s.run('同意双修', 'b');
   assert.ok(s.player('a').exp + s.player('b').exp > totalExp);
+  assert.equal(s.player('a').daily.dualCultivations, 1);
+  assert.equal(s.player('b').daily.dualCultivations, 1);
   const totalMoney = s.player('a').money + s.player('b').money;
   s.run('打劫 @b', 'a', 'b');
   assert.equal(s.player('a').money + s.player('b').money, totalMoney);

@@ -8,6 +8,10 @@ const {
 const { recordJourney } = require('./journey');
 const fairies = require('../data/fairies.json');
 const { recognizesProgression } = require('./input');
+const { petGuidance } = require('./pets');
+const { getPetSpecies, petProgress } = require('./pet-data');
+const { formatNumber, heading, section, joinSections } = require('./output');
+const { activeIncomingDualRequest } = require('./social');
 
 function createPlayer(userId, nickname, now, random) {
   const name = nickname?.trim() || userId;
@@ -15,6 +19,7 @@ function createPlayer(userId, nickname, now, random) {
     userId, name: Array.from(name).slice(0, 10).join(''),
     root: drawRoot(random), realm: 0, exp: 100, money: 0, hp: 100, mp: 50,
     equipment: { weapon: null, armor: null, technique: null, skill: null }, inventory: {},
+    pendingDismantle: null,
     activity: null, breakthroughAt: null, breakthroughBonus: 0, pillBonus: 0,
     giftClaims: 0, giftAt: null, board: null,
     daily: { date: dayKey(now), refreshes: 0, pillUses: {}, sectTasks: 0, sectElixirClaimed: false, dualCultivations: 0 }, createdAt: now,
@@ -23,6 +28,7 @@ function createPlayer(userId, nickname, now, random) {
     cultivationEventAt: null, storyThread: null,
     journey: [], journeySequence: 0,
     bank: null, estate: null,
+    pets: { activeId: null, owned: {} },
     alchemy: { collectionLevel: 0, fireLevel: 0, exp: 0, records: {}, exam: { points: 0, current: null } },
     sectId: null, sectPosition: null, sectContribution: 0, attackPractice: 0,
     sectTask: null, lastSectTaskRefreshAt: null, lastStealAt: null, position: '新手村广场',
@@ -44,6 +50,7 @@ function getGuidance(player, now) {
       expPerMinute: mode === 'busy' ? 0 : 30 * attributes.efficiency * trainingBoost(player)
     },
     newcomerGift: { claimed: player.giftClaims > 0, automaticOnJoin: true, firstGiftAmount: data.gifts[0].money },
+    pets: petGuidance(player),
     breakthrough: next ? {
       nextRealm: next.name, requiredExp: next.exp, successRate: breakthroughRate(player), cooldownUntil,
       ready: player.exp >= next.exp && cooldownUntil === null && player.activity?.kind !== 'rift'
@@ -51,15 +58,19 @@ function getGuidance(player, now) {
   };
 }
 
-function progressionChoices(player, now) {
+function progressionChoices(player, now, world = null) {
   if (!player) return [{ label: '踏入仙途', command: '我要修仙' }, { label: '修仙帮助', command: '修仙帮助' }];
-  const choices = [{ label: '状态', command: '我的状态' }, { label: '历练', command: '历练' }];
+  const choices = [];
+  if (world && activeIncomingDualRequest(world, player.userId, now)) {
+    choices.push({ label: '同意双修', command: '同意双修' }, { label: '拒绝双修', command: '拒绝双修' });
+  }
+  choices.push({ label: '状态', command: '我的状态' }, { label: '历练', command: '历练' });
   if (getGuidance(player, now).breakthrough?.ready) choices.push({ label: '突破', command: '突破' });
-  choices.push({ label: '背包', command: '我的背包' }, { label: '修仙帮助', command: '修仙帮助' });
+  choices.push({ label: '背包', command: '我的背包' }, { label: '灵宠', command: '灵宠' }, { label: '修仙帮助', command: '修仙帮助' });
   return choices;
 }
 
-function info(player, now) {
+function info(player, now, world = null) {
   const attributes = stats(player);
   const next = data.realms[player.realm + 1];
   const activity = player.activity;
@@ -71,16 +82,24 @@ function info(player, now) {
         : encounter?.status === 'judging' ? `此番行动尚未落定（${resume}续接）` : '自动修炼中';
   const partner = player.romance?.partnerFairyId
     ? fairies.find(fairy => fairy.id === player.romance.partnerFairyId) : null;
-  const ready = next && player.exp >= next.exp;
-  return [
-    `${player.name} · ${data.realms[player.realm].name} · ${player.root.name}`,
-    `修为 ${player.exp}${next ? `/${next.exp}` : '（最高境界）'} · 灵石 ${player.money} · 战力 ${attributes.power}`,
-    `气血 ${player.hp}/${attributes.maxHp} · 真元 ${player.mp}/${attributes.maxMp}`,
-    ...(partner ? [`道侣：${partner.name}`] : []),
-    `状态：${state} · 修炼${Math.floor(30 * attributes.efficiency * trainingBoost(player))}修为/分钟`,
-    ready ? `下一步：突破 → ${next.name}（${probabilityText(player)}）`
-      : '下一步：历练；查看背包或修仙帮助可展开进阶玩法。'
-  ].join('\n');
+  const activePetId = player.pets?.activeId;
+  const dualInvite = world ? activeIncomingDualRequest(world, player.userId, now) : null;
+  const dualMinutes = dualInvite ? Math.max(1, Math.ceil((dualInvite.expiresAt - now) / MINUTE)) : 0;
+  return joinSections(
+    `${heading('🧙', `${player.name} · ${data.realms[player.realm].name}`)}\n灵根：${player.root.name}\n💰 灵石余额：${formatNumber(player.money)}${player.bank?.balance ? `（灵庄存款 ${formatNumber(player.bank.balance)}）` : ''}`,
+    section('✨', '成长', [
+      `修为 ${formatNumber(player.exp)}${next ? ` / ${formatNumber(next.exp)}` : '（最高境界）'}`,
+      `战力 ${formatNumber(attributes.power)}`,
+      `气血 ${formatNumber(player.hp)} / ${formatNumber(attributes.maxHp)} · 真元 ${formatNumber(player.mp)} / ${formatNumber(attributes.maxMp)}`
+    ].join('\n')),
+    ...(dualInvite ? [section('🤝', '双修邀请', `${dualInvite.fromName} 邀请你双修（约${dualMinutes}分钟后过期），发送“同意双修”或“拒绝双修”。`)] : []),
+    ...(partner ? [`🌸 道侣：${partner.name}`] : []),
+    ...(activePetId ? [`🦊 灵宠：${getPetSpecies(activePetId).name} · ${petProgress(player.pets.owned[activePetId].exp).level}级（出战）\n攻击 ${formatNumber(attributes.attack)} · 减伤 ${Math.round(attributes.defense * 10000) / 100}%`] : []),
+    section('🧘', '当前状态', `${state}\n每分钟 ${formatNumber(Math.floor(30 * attributes.efficiency * trainingBoost(player)))} 修为`),
+    section('➡️', '下一步', next && player.exp >= next.exp
+      ? `突破 → ${next.name}（${probabilityText(player)}）`
+      : '历练；查看背包或修仙帮助可展开进阶玩法。')
+  );
 }
 
 function checkBreakthrough(player, now) {
@@ -127,14 +146,14 @@ function settleTraining(player, now, useMoney = false) {
   if (gain === 0 && hpRecovered === 0 && mpRecovered === 0 && cost === 0) return null;
   recordJourney(player, 'closing', now, { minutes: Math.round(elapsed / MINUTE * 100) / 100,
     expGain: gain, hpRecovered, mpRecovered });
-  return `修炼结算：修为+${gain}，气血+${hpRecovered}，真元+${mpRecovered}${cost ? `，消耗${cost}灵石` : ''}。`;
+  return section('🧘', '修炼结算', `修为 +${formatNumber(gain)} · 气血 +${formatNumber(hpRecovered)} · 真元 +${formatNumber(mpRecovered)}${cost ? `\n消耗 ${formatNumber(cost)} 灵石` : ''}`);
 }
 
 function handleProgression(context) {
   const { text, userId, nickname, now, random, store, groupId } = context;
   let player = context.player;
   if (text === '我要修仙') {
-    if (player) return info(player, now);
+    if (player) return info(player, now, context.world);
     player = context.player = createPlayer(userId, nickname, now, random);
     const gift = data.gifts[0];
     player.money += gift.money;
@@ -146,7 +165,7 @@ function handleProgression(context) {
   if (!recognizesProgression(text)) return null;
   requirePlayer(player);
 
-  if (text === '我的修仙信息' || text === '我的状态') return info(player, now);
+  if (text === '我的修仙信息' || text === '我的状态') return info(player, now, context.world);
   if (text === '我的突破概率') return probabilityText(player);
 
   if (text === '修仙签到') {
